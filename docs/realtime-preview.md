@@ -28,7 +28,7 @@ PDFがまだない原稿では、初回の手動ビルドを待たずに通常�
 
 XeLaTeX・pdfLaTeX・upLaTeXの原稿は選択したエンジンでプレビュー用PDFを組みます。upLaTeXではDVIをdvipdfmxでPDFに変換します。標準のdvipdfmxドライバーで画像の寸法が必要なときはアプリがextractbbで取得します。必要な実行ファイルが見つからない場合は問題一覧に名前が表示されます。インストールが済むと原稿を開いたままプレビューを再開します。
 
-LuaLaTeXを選んだ場合も、WindowsやPopplerが見つからない環境では入力の合間にPDFを組みます。TDOMエンジンが起動できない場合もこの方法に切り替えます。入力が続いていても、同じ原稿の組版が終わるたびに紙面が更新されます。別の原稿に切り替えた後や手動のBuildを始めた後は、それ以前の組版結果を破棄します。既存のPDFタブと別ウィンドウで確認できます。組版が終わった後に対象のPDFタブを開いても最新のプレビューを表示します。プレビューの組版に失敗した場合は直前の表示を残します。Buildで保存したPDFは通常どおり利用できます。
+LuaLaTeXを選んだ場合も、Popplerが見つからない環境では入力の合間にPDFを組みます。TDOMエンジンが起動できない場合もこの方法に切り替えます。入力が続いていても、同じ原稿の組版が終わるたびに紙面が更新されます。別の原稿に切り替えた後や手動のBuildを始めた後は、それ以前の組版結果を破棄します。既存のPDFタブと別ウィンドウで確認できます。組版が終わった後に対象のPDFタブを開いても最新のプレビューを表示します。プレビューの組版に失敗した場合は直前の表示を残します。Buildで保存したPDFは通常どおり利用できます。
 
 プロジェクト内の `.tex` ファイルと同じフォルダ構成を一時フォルダに用意します。章を `\include{chapters/part}` で読み込むと、選択したエンジンは一時フォルダの `chapters` に補助ファイルを書き込みます。
 
@@ -138,6 +138,7 @@ TDOM の `closure-deferred` は resident の紙面を保持しつつ最新ソー
 ## 実行時の前提と保護
 
 - 必須バイナリ: `lualatex`（managed TeX / システム texbin を PATH に前置）、poppler の `pdftocairo` / `pdftotext` / `pdfinfo`、fork shim 初回ビルド用の `cc`（PATH に `/opt/homebrew/bin` `/usr/local/bin` を追加して spawn）。Popplerや常駐エンジンを利用できないときはLuaLaTeXでプレビュー用PDFを組む。LuaLaTeX自体がない場合はインストールを案内する。
+- Windows 版は TeX Live の `lualatex` だけを利用者の環境から使う。常駐 LuaLaTeX の複製に使うライブラリ（tdom-engine の `engine/checkpoint/tdomfork-win.c` を配布ビルドで `prebuilt/tdomfork-win32-x64.so` にしたもの）と Poppler（`Resources/poppler/win32-x64/`）は同梱する。Poppler は `npm run poppler:fetch:win`（`scripts/fetch-poppler-runtime-win.cjs`）が `scripts/poppler-runtime-manifest.win32.json` に固定した conda-forge のパッケージから組み立てる。`electron/services/poppler-runtime-win.cjs` が同梱先を解決し、`buildSpawnEnv()` が PATH の先頭と `FONTCONFIG_FILE`・`FONTCONFIG_PATH` に渡す。afterPack（`scripts/verify-tdom-shim.cjs`）は複製用ライブラリと Poppler がパッケージに無ければ Windows の配布ビルドを失敗させる。
 - `TDOM_MAX_CHECKPOINTS=8`（checkpoint 1 個 ≒ 常駐 lualatex fork 1 個 ≒ 100–300MB。エンジン既定の 64 は踏まない）。
 - `TDOM_WORKDIR` は userData 配下の絶対パス（tdom-engine 側に絶対パス対応済み）。
 - 数式の直接編集に使う MathLive / WYSIWYG 資産だけを `app.asar.unpacked` に展開し、`TDOM_HOST_WEB_ROOT` で外部 TDOM プロセスへ渡す。renderer 全体は公開しない。
@@ -150,7 +151,9 @@ TDOM の `closure-deferred` は resident の紙面を保持しつつ最新ソー
 - TDOM の canonical が未着地のあいだは直前の通常 PDF / last-good PDF を保持する。
 - Code の PDF タブはルート `.tex` と同階層の `.pdf` 名で開く。特殊な outDir を使う通常ビルドでは、先にその出力 PDF を開いておくと同じタブが更新される。
 - 直接編集の文字座標抽出は横書きが対象。縦書き・Type3・回転した個別文字は水平カーソルへ変換しない。合字内部の文字境界は実 glyph の送りを分割する。
-- TDOM の増分組版には POSIX の `fork` と Poppler が必要。WindowsやPopplerがない環境では選択したエンジンで組んだPDFを表示する。
+- TDOM の増分組版には Poppler が必要。Poppler がない環境では選択したエンジンで組んだPDFを表示する。常駐 LuaLaTeX の状態は macOS と Linux では `fork`、Windows では ntdll のプロセス複製（`RtlCloneUserProcess`）で保存する。
+- Windows の複製先のプロセスは別のプログラムを起動できない。shell escape で外部コマンドを呼ぶブロック（minted、EPS の自動変換など）は常駐側で組めない。
+- Windows は複製のたびに常駐 LuaLaTeX の専有メモリ全体をコミットに計上する。エンジンは checkpoint の本数をこの計上量で抑える。
 
 ## 実行上の注意
 

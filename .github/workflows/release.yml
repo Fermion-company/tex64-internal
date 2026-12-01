@@ -408,6 +408,19 @@ jobs:
             throw "Could not vendor the TDOM engine"
           }
 
+      # pdftocairo / pdftotext / pdfinfo for the TDOM preview, from the
+      # conda-forge packages pinned in scripts/poppler-runtime-manifest.win32.json.
+      # The runner executes the tools with only the assembled runtime and
+      # System32 on PATH before they are accepted; afterPack fails the build
+      # if the packaged app lacks them or the engine's clone library.
+      - name: Fetch pinned Poppler runtime
+        shell: pwsh
+        run: |
+          npm run -s poppler:fetch:win
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not assemble the Poppler runtime"
+          }
+
       - name: Sync version from tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh

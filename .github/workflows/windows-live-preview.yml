@@ -1,0 +1,73 @@
+# The real-time preview engine on Windows: vendors the engine, builds the
+# clone library, assembles the bundled Poppler, and starts the engine the way
+# the app's main process does. Windows packaging is only exercised by a
+# release otherwise, and there is no Windows development machine.
+name: Windows live preview engine
+
+on:
+  push:
+    branches: ['claude/windows-engine']
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: tdom-engine branch, tag or commit to vendor
+        required: false
+
+concurrency:
+  group: windows-live-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      TDOM_ENGINE_REPOSITORY: https://github.com/Fermion-company/tdom-engine.git
+      TDOM_ENGINE_REF: ${{ inputs.engine_ref || 'claude/windows-engine' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            collection-latexrecommended
+            collection-luatex
+            lm
+            lm-math
+            pgf
+            lua-ul
+            luacolor
+            synctex
+      - name: Vendor the TDOM engine and build its clone library
+        shell: pwsh
+        run: |
+          $engineDir = Join-Path $env:RUNNER_TEMP "tdom-engine"
+          git clone --no-checkout $env:TDOM_ENGINE_REPOSITORY $engineDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not clone the TDOM engine" }
+          git -C $engineDir checkout --detach "origin/$env:TDOM_ENGINE_REF" 2>$null
+          if ($LASTEXITCODE -ne 0) { git -C $engineDir checkout --detach $env:TDOM_ENGINE_REF }
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out the TDOM engine ref" }
+          $env:TEX64_TDOM_ENGINE_DIR = $engineDir
+          node scripts/sync-tdom-engine.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Could not vendor the TDOM engine" }
+      - name: Assemble the bundled Poppler
+        shell: pwsh
+        run: |
+          node scripts/fetch-poppler-runtime-win.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Could not assemble Poppler" }
+          Get-ChildItem Resources/poppler/win32-x64/bin | Measure-Object -Property Length -Sum | ForEach-Object { "bin: $($_.Count) files, $([math]::Round($_.Sum / 1MB, 1)) MB" }
+          Get-ChildItem Resources/poppler/legal | Format-Table Name, Length
+      - name: Packaging checks
+        shell: pwsh
+        run: |
+          node --test tests/tdom-packaging.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw "packaging checks failed" }
+          node -e "const v=require('./scripts/verify-tdom-shim.cjs'); const path=require('node:path'); const fs=require('node:fs'); const root=path.join(process.env.RUNNER_TEMP,'packaged'); const unpacked=path.join(root,'resources','app.asar.unpacked','Resources'); fs.mkdirSync(unpacked,{recursive:true}); fs.cpSync('Resources/tdom-engine',path.join(unpacked,'tdom-engine'),{recursive:true}); fs.cpSync('Resources/poppler',path.join(unpacked,'poppler'),{recursive:true}); v({appOutDir:root,electronPlatformName:'win32',arch:1}); console.log('packaged layout verified');"
+          if ($LASTEXITCODE -ne 0) { throw "packaged layout check failed" }
+      - name: Start the engine as the app does and type
+        shell: pwsh
+        run: node scripts/check-live-preview-engine.cjs

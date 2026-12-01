@@ -103,3 +103,4 @@ yarn-error.log*
 
 # Cloudflare wrangler state for the collab relay
 /services/collab-relay/.wrangler/
+/Resources/poppler/

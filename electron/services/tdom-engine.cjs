@@ -29,6 +29,7 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 const { NO_FILE_ACCESS } = require("./engine-dir.cjs");
 const { extendTexlivePath, findCommandInDirs } = require("./texlive-paths.cjs");
+const { getWindowsPopplerRuntime } = require("./poppler-runtime-win.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
 const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
@@ -201,6 +202,7 @@ class TdomEngineService {
         : "";
     const pathExists = options.existsSync || fs.existsSync;
     this.fileAccess = options.fileAccess || NO_FILE_ACCESS;
+    this.resourcesPath = options.resourcesPath || null;
     this.envEngineDir = envDir;
     this.explicitEngineDir = options.engineDir;
     const unpackedVendoredDir = options.resourcesPath
@@ -288,7 +290,7 @@ class TdomEngineService {
   }
 
   isAvailable() {
-    if (process.platform === "win32" || !this.engineDir) return false;
+    if (!this.engineDir) return false;
     return this.fileAccess.probeIfAllowed(this.engineDir,
       () => this.existsSync(path.join(this.engineDir, MARKER))) === true;
   }
@@ -956,17 +958,24 @@ class TdomEngineService {
   }
 
   needsPdfFallback() {
-    if (process.platform === "win32") return true;
-    const dirs = this.buildSpawnEnv().PATH.split(path.delimiter);
+    // Windows runs the engine as well: it clones the resident LuaLaTeX with
+    // ntdll where macOS and Linux fork it (tdom-engine tdomfork-win.c), and
+    // the app carries the clone library and Poppler. TeX Live is the user's.
+    const dirs = this.buildSpawnEnv().PATH.split(path.delimiter).map(dir => dir.replace(/^"(.*)"$/, "$1"));
     return ["lualatex", "pdftocairo", "pdftotext", "pdfinfo"].some(name => !findCommandInDirs(name, dirs));
   }
 
   buildSpawnEnv() {
+    const windows = process.platform === "win32";
+    const poppler = windows ? getWindowsPopplerRuntime({ resourcesPath: this.resourcesPath }) : null;
     // A Finder-launched app may inherit only the system PATH.
-    const inherited = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    const inherited = (windows
+      ? [poppler?.binDir, process.env.PATH]
+      : [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
       .filter(Boolean).join(path.delimiter);
     const env = {
       ...process.env,
+      ...(poppler ? poppler.env : {}),
       ELECTRON_RUN_AS_NODE: "1",
       PORT: String(this.port),
       PATH: extendTexlivePath(inherited),
@@ -1028,6 +1037,8 @@ class TdomEngineService {
         cwd: this.engineDir,
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: this.buildSpawnEnv(),
+        // (Windows: no console window for the engine or the TeX it starts)
+        windowsHide: true,
       });
       this.proc = proc;
     } catch (error) {
