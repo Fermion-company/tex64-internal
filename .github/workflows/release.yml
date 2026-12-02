@@ -234,6 +234,27 @@ jobs:
             npx --no-install electron-builder --mac --x64 --publish never
           fi
 
+      - name: Verify the signed app runs its bundled Poppler
+        shell: bash
+        run: |
+          set -euo pipefail
+          appPath="dist/mac-${{ matrix.arch }}/TeX64.app"
+          if [ ! -d "$appPath" ]; then
+            appPath="dist/mac/TeX64.app"
+          fi
+          bin="$appPath/Contents/Resources/app.asar.unpacked/Resources/poppler/darwin-${{ matrix.arch }}/bin"
+          codesign --verify --deep --strict "$appPath"
+          for tool in pdftocairo pdftotext pdfinfo; do
+            test -x "$bin/$tool"
+            codesign --verify --strict "$bin/$tool"
+            # The packaged, signed binary with nothing but the system on PATH:
+            # afterPack ran it before signing, and a library the hardened
+            # runtime refuses to load only shows here.
+            out="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$bin/$tool" -v 2>&1 || true)"
+            echo "$out" | head -1
+            echo "$out" | grep -q "version [0-9]"
+          done
+
       - name: Rebuild DMG (HFS+ background)
         shell: bash
         run: |
