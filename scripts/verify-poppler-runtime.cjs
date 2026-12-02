@@ -42,8 +42,18 @@ async function verifyPackagedPoppler(context) {
   // Paths and contents must match; permission bits are left to the packager
   // (checkLayout still requires the macOS tools to be executable).
   const contents = (rows) => JSON.stringify(rows.map(([file, , hash]) => [file, hash]));
-  if (contents(marker.files) !== contents(await inventory(root))) {
-    throw new Error(`Packaged Poppler differs from the verified runtime: ${root}`);
+  const packaged = await inventory(root);
+  if (contents(marker.files) !== contents(packaged)) {
+    // Name what differs: a packager filter that drops a file (a recipe's
+    // tests folder, a *.orig) shows here as "missing".
+    const verified = new Map(marker.files.map(([file, , hash]) => [file, hash]));
+    const present = new Map(packaged.map(([file, , hash]) => [file, hash]));
+    const missing = [...verified.keys()].filter((file) => !present.has(file));
+    const extra = [...present.keys()].filter((file) => !verified.has(file));
+    const changed = [...verified.keys()].filter((file) => present.has(file) && present.get(file) !== verified.get(file));
+    const list = (label, files) => files.length ? ` ${label} ${files.length}: ${files.slice(0, 8).join(", ")}${files.length > 8 ? ", ..." : ""}.` : "";
+    throw new Error(`Packaged Poppler differs from the verified runtime: ${root}.` +
+      list("Missing", missing) + list("Not in the verified runtime", extra) + list("Changed", changed));
   }
   checkLayout(root, key);
   for (const item of manifest.legal.filter((entry) => entry.targets.includes(key))) {
