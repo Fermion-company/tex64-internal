@@ -419,6 +419,19 @@ jobs:
             throw "Could not vendor the TDOM engine"
           }
 
+      # pdftocairo / pdftotext / pdfinfo for the TDOM preview, from the
+      # conda-forge packages pinned in scripts/poppler-runtime-manifest.json.
+      # The runner executes the tools with only the assembled runtime and
+      # System32 on PATH before they are accepted; afterPack fails the build
+      # if the packaged app lacks them or the engine's clone library.
+      - name: Fetch pinned Poppler runtime
+        shell: pwsh
+        run: |
+          npm run -s poppler:fetch -- --arch x64
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not assemble the Poppler runtime"
+          }
+
       - name: Sync version from tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -577,7 +590,12 @@ jobs:
             'assets\Square150x150Logo.png',
             'assets\Square44x44Logo.png',
             'assets\Wide310x150Logo.png',
-            'app\TeX64.exe'
+            'app\TeX64.exe',
+            'app\resources\app.asar.unpacked\Resources\tdom-engine\engine\checkpoint\prebuilt\tdomfork-win32-x64.so',
+            'app\resources\app.asar.unpacked\Resources\poppler\win32-x64\tex64-runtime.json',
+            'app\resources\app.asar.unpacked\Resources\poppler\win32-x64\bin\pdftocairo.exe',
+            'app\resources\app.asar.unpacked\Resources\poppler\win32-x64\bin\pdftotext.exe',
+            'app\resources\app.asar.unpacked\Resources\poppler\win32-x64\bin\pdfinfo.exe'
           )) {
             if (-not (Test-Path -LiteralPath (Join-Path $unpacked $required))) {
               throw "Required AppX payload is missing: $required"
@@ -601,7 +619,7 @@ jobs:
           }
 
           $forbiddenPayload = Get-ChildItem $unpacked -File -Recurse | Where-Object {
-            $_.FullName -match '(?i)[\\/](win32[\\/]arm64|win10-arm64|texlab[\\/]darwin-[^\\/]+|poppler)[\\/]'
+            $_.FullName -match '(?i)[\\/](win32[\\/]arm64|win10-arm64|(texlab|poppler)[\\/]darwin-[^\\/]+)[\\/]'
           }
           if ($forbiddenPayload) {
             $forbiddenPayload.FullName | Write-Host

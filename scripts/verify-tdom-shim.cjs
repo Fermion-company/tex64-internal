@@ -3,8 +3,29 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
+const { readPe, PE_MACHINE_X64 } = require("./pe-imports.cjs");
+
+// Windows: the clone library is packaged (users have no compiler). It must
+// match the packaged source, be x64, and need nothing Windows does not ship.
+function verifyWindowsShim({ appOutDir, arch }) {
+  if (arch !== 1) throw new Error(`Unsupported TDOM package architecture: ${arch}`);
+  const dir = path.join(appOutDir, "resources/app.asar.unpacked/Resources/tdom-engine/engine/checkpoint");
+  const so = path.join(dir, "prebuilt/tdomfork-win32-x64.so");
+  const hash = createHash("sha256").update(fs.readFileSync(path.join(dir, "tdomfork-win.c"))).digest("hex");
+  if (fs.readFileSync(`${so}.sha256`, "utf8").trim() !== hash) throw new Error(`Stale packaged TDOM shim: ${so}`);
+  const { machine, imports } = readPe(so);
+  if (machine !== PE_MACHINE_X64) throw new Error(`Wrong architecture or invalid TDOM native binary: ${so}`);
+  const foreign = imports.filter(name => !/^(kernel32|msvcrt|ucrtbase|ntdll)\.dll$|^api-ms-win-/i.test(name));
+  if (foreign.length) throw new Error(`Packaged TDOM shim needs libraries Windows does not ship: ${foreign.join(", ")}`);
+  fs.accessSync(path.join(dir, "forkshim-probe.lua"));
+}
 
 function verifyPackagedShim({ appOutDir, electronPlatformName, arch, packager }) {
+  if (electronPlatformName === "win32") {
+    // (the engine's Poppler: scripts/verify-poppler-runtime.cjs)
+    verifyWindowsShim({ appOutDir, arch });
+    return;
+  }
   if (electronPlatformName !== "darwin") return;
   // electron-builder uses builder-util's numeric Arch enum (x64=1, arm64=3).
   const target = ({ 1: "x64", 3: "arm64" })[arch];
@@ -34,3 +55,4 @@ function verifyPackagedShim({ appOutDir, electronPlatformName, arch, packager })
 }
 
 module.exports = verifyPackagedShim;
+module.exports.verifyWindowsShim = verifyWindowsShim;

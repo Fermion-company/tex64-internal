@@ -2,10 +2,18 @@
 'use strict';
 // Build-time only: assembles the Poppler tools the TDOM engine runs
 // (pdftocairo, pdftotext, pdfinfo) from pinned conda-forge packages into
-// Resources/poppler/<darwin-arm64|darwin-x64>/. Only the dylibs reachable from
-// those three executables are kept, unmodified, so their upstream signatures
-// and @rpath/@loader_path layout stay as built. Never uses system or Homebrew
-// Poppler.
+// Resources/poppler/<darwin-arm64|darwin-x64|win32-x64>/. Only the libraries
+// reachable from those three executables are kept, unmodified, so their
+// upstream signatures and library layout stay as built. Never uses a Poppler
+// that happens to be installed (Homebrew's, or the xpdf tools of the same
+// names that TeX Live for Windows carries).
+//
+//   npm run poppler:fetch                  this computer's platform and architecture
+//   npm run poppler:fetch -- --arch x64    this platform, another architecture
+//   npm run poppler:fetch -- --mac         both macOS architectures
+//   npm run poppler:fetch -- --target win32-x64
+//
+// A runtime the host cannot execute is checked for structure only.
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const path = require('node:path');
@@ -15,42 +23,46 @@ const zlib = require('node:zlib');
 const { execFileSync } = require('node:child_process');
 const manifest = require('./poppler-runtime-manifest.json');
 const { inventory } = require('./fetch-git-runtime.cjs');
-const { EXECUTABLES, readMachO, isMachO, isSystemLibrary, checkLayout, canExecute, checkExecution } = require('./poppler-runtime-check.cjs');
+const { targetOf, executableNames, dependencyClosure, checkLayout, canExecute, checkExecution } = require('./poppler-runtime-check.cjs');
 
 const destination = path.join(__dirname, '..', 'Resources', 'poppler');
-const fontsConf = path.join(__dirname, 'poppler-fonts.conf');
-const TARGET_KEYS = { arm64: 'darwin-arm64', x64: 'darwin-x64' };
+const fontsConf = (key) => path.join(__dirname, `poppler-fonts.${targetOf(key).platform}.conf`);
+const HOST_TARGETS = { darwin: { arm64: 'darwin-arm64', x64: 'darwin-x64' }, win32: { x64: 'win32-x64' } };
 const digest = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+// bsdtar reads the zip a .conda file is: /usr/bin/tar on macOS, and the
+// tar.exe Windows ships since Windows 10 1803.
+const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar';
 
 async function download(url, expected) {
   if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error(`Missing pinned SHA-256: ${url}`);
   const response = await fetch(url, { signal: AbortSignal.timeout(300000) });
   if (!response.ok) throw new Error(`Download failed: ${response.status} ${url}`);
   const data = Buffer.from(await response.arrayBuffer());
-  if (digest(data) !== expected) throw new Error(`SHA-256 mismatch: ${url}`);
+  if (digest(data) !== expected) throw new Error(`SHA-256 mismatch: ${url} is ${digest(data)}`);
   return data;
 }
 
-const unsafeMember = (name) => path.posix.isAbsolute(name) || name.split('/').includes('..');
+const unsafeMember = (name) => path.posix.isAbsolute(name) || /^[A-Za-z]:/.test(name) || name.split(/[\\/]/).includes('..');
+const listArchive = (archive) => execFileSync(TAR, ['-tf', archive], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  .split(/\r?\n/).filter(Boolean);
 
-// A .conda file is a zip holding info-*.tar.zst and pkg-*.tar.zst; macOS ships
-// unzip and tar, and Node's zlib reads zstd, so no conda tooling is needed.
+// A .conda file is a zip holding info-*.tar.zst and pkg-*.tar.zst; bsdtar
+// and Node's zlib (zstd) read them, so no conda tooling is needed.
 function extractConda(archive, prefix, infoDir) {
   if (typeof zlib.zstdDecompressSync !== 'function') throw new Error('Node with zlib zstd support (>= 22.15) is required');
-  const members = execFileSync('/usr/bin/unzip', ['-Z1', archive], { encoding: 'utf8' }).split('\n').filter(Boolean);
+  const members = listArchive(archive);
   const pkg = members.find((name) => /^pkg-.+\.tar\.zst$/.test(name));
   const info = members.find((name) => /^info-.+\.tar\.zst$/.test(name));
   if (!pkg || !info || members.some(unsafeMember)) throw new Error(`Unexpected .conda layout: ${archive}`);
   const scratch = fsSync.mkdtempSync(`${archive}.x-`);
   try {
-    execFileSync('/usr/bin/unzip', ['-q', archive, pkg, info, '-d', scratch]);
+    execFileSync(TAR, ['-xf', archive, '-C', scratch, pkg, info]);
     for (const [member, target] of [[pkg, prefix], [info, infoDir]]) {
       const tar = path.join(scratch, `${member}.tar`);
       fsSync.writeFileSync(tar, zlib.zstdDecompressSync(fsSync.readFileSync(path.join(scratch, member))));
-      const names = execFileSync('/usr/bin/tar', ['-tf', tar], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n').filter(Boolean);
-      if (names.some(unsafeMember)) throw new Error(`Unsafe archive member in ${archive}`);
+      if (listArchive(tar).some(unsafeMember)) throw new Error(`Unsafe archive member in ${archive}`);
       fsSync.mkdirSync(target, { recursive: true });
-      execFileSync('/usr/bin/tar', ['-xf', tar, '-C', target]);
+      execFileSync(TAR, ['-xf', tar, '-C', target]);
     }
   } finally { fsSync.rmSync(scratch, { recursive: true, force: true }); }
 }
@@ -61,28 +73,6 @@ function insidePrefix(prefix, file) {
   const root = fsSync.realpathSync(prefix);
   if (!real.startsWith(root + path.sep)) throw new Error(`Path escapes the conda prefix: ${file}`);
   return real;
-}
-
-// Walks LC_LOAD_DYLIB-style dependencies from the executables. Every
-// non-system dependency must be an @rpath / @loader_path name found in lib/.
-function dependencyClosure(prefix) {
-  const libraries = new Map();
-  const queue = EXECUTABLES.map((name) => path.join(prefix, 'bin', name));
-  while (queue.length) {
-    const file = queue.shift();
-    for (const dependency of readMachO(file).dependencies) {
-      if (isSystemLibrary(dependency)) continue;
-      const match = /^@(?:rpath|loader_path)\/(?:\.\.\/lib\/)?([^/]+)$/.exec(dependency);
-      if (!match) throw new Error(`Unsupported dependency ${dependency} in ${file}`);
-      if (libraries.has(match[1])) continue;
-      const candidate = path.join(prefix, 'lib', match[1]);
-      if (!fsSync.existsSync(candidate)) throw new Error(`Unresolved dependency ${dependency} in ${file}`);
-      const real = insidePrefix(prefix, candidate);
-      libraries.set(match[1], real);
-      queue.push(real);
-    }
-  }
-  return libraries;
 }
 
 async function copyTree(source, target) {
@@ -96,7 +86,11 @@ async function copyTree(source, target) {
 }
 
 async function assemble(key, target, work, out) {
+  const { windows, libDir } = targetOf(key);
   const prefix = path.join(work, 'prefix');
+  // conda puts a Windows package's files under Library\.
+  const prefixRoot = windows ? path.join(prefix, 'Library') : prefix;
+  const ownerKey = (relative) => (windows ? relative.toLowerCase() : relative);
   const owners = new Map();
   for (const item of target.packages) {
     const file = `${item.name}-${item.version}-${item.build}.conda`;
@@ -106,36 +100,36 @@ async function assemble(key, target, work, out) {
     extractConda(archive, prefix, infoDir);
     await fs.rm(archive);
     const paths = JSON.parse(await fs.readFile(path.join(infoDir, 'info', 'paths.json'), 'utf8')).paths;
-    for (const entry of paths) owners.set(entry._path, item);
+    for (const entry of paths) owners.set(ownerKey(entry._path), item);
   }
-  const libraries = dependencyClosure(prefix);
+  const binDir = path.join(prefixRoot, 'bin');
+  const libraries = dependencyClosure(key, binDir, path.join(prefixRoot, libDir));
   const used = new Set();
-  const own = (file) => {
-    const owner = owners.get(path.relative(fsSync.realpathSync(prefix), file).split(path.sep).join('/'));
+  const take = (file) => {
+    const source = insidePrefix(prefix, file);
+    const owner = owners.get(ownerKey(path.relative(fsSync.realpathSync(prefix), source).split(path.sep).join('/')));
     if (!owner) throw new Error(`No package owns ${file}`);
     used.add(owner);
+    return source;
   };
   await fs.mkdir(path.join(out, 'bin'), { recursive: true });
-  for (const name of EXECUTABLES) {
-    const source = insidePrefix(prefix, path.join(prefix, 'bin', name));
-    own(source);
-    await fs.copyFile(source, path.join(out, 'bin', name));
+  await fs.mkdir(path.join(out, libDir), { recursive: true });
+  for (const name of executableNames(key)) {
+    await fs.copyFile(take(path.join(binDir, name)), path.join(out, 'bin', name));
     await fs.chmod(path.join(out, 'bin', name), 0o755);
   }
-  await fs.mkdir(path.join(out, 'lib'));
-  for (const [name, source] of [...libraries].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!isMachO(source)) throw new Error(`Not a Mach-O library: ${source}`);
-    own(source);
-    // Copied under its install name, as a regular file: no symlinks in the bundle.
-    await fs.copyFile(source, path.join(out, 'lib', name));
-    await fs.chmod(path.join(out, 'lib', name), 0o755);
+  for (const [name, file] of [...libraries].sort(([a], [b]) => a.localeCompare(b))) {
+    // Copied under the name the binaries load, as a regular file: no symlinks in the bundle.
+    await fs.copyFile(take(file), path.join(out, libDir, name));
+    await fs.chmod(path.join(out, libDir, name), 0o755);
   }
   // fontconfig: TeX64's fonts.conf plus the upstream conf.d rules it includes.
   const confD = path.join(out, 'etc', 'fonts', 'conf.d');
   await fs.mkdir(confD, { recursive: true });
-  await fs.copyFile(fontsConf, path.join(out, 'etc', 'fonts', 'fonts.conf'));
-  for (const name of (await fs.readdir(path.join(prefix, 'etc', 'fonts', 'conf.d'))).filter((name) => name.endsWith('.conf')).sort()) {
-    await fs.copyFile(insidePrefix(prefix, path.join(prefix, 'etc', 'fonts', 'conf.d', name)), path.join(confD, name));
+  await fs.copyFile(fontsConf(key), path.join(out, 'etc', 'fonts', 'fonts.conf'));
+  const upstream = path.join(prefixRoot, 'etc', 'fonts', 'conf.d');
+  for (const name of (await fs.readdir(upstream)).filter((name) => name.endsWith('.conf')).sort()) {
+    await fs.copyFile(insidePrefix(prefix, path.join(upstream, name)), path.join(confD, name));
   }
   // Each package's own license files; for (L)GPL packages also the
   // conda-forge recipe (build scripts and patches) that produced the binary.
@@ -153,15 +147,17 @@ async function assemble(key, target, work, out) {
   checkLayout(out, key);
 }
 
+const pinsOf = (key) => manifest.targets[key].packages.map(({ name, version, build, sha256 }) => ({ name, version, build, sha256 }));
+
 async function fetchTarget(key) {
   const target = manifest.targets[key];
   if (!target) throw new Error(`Unsupported Poppler runtime: ${key}`);
   const out = path.join(destination, key);
-  const pins = target.packages.map(({ name, version, build, sha256 }) => ({ name, version, build, sha256 }));
+  const pins = pinsOf(key);
   try {
     const marker = JSON.parse(await fs.readFile(path.join(out, 'tex64-runtime.json'), 'utf8'));
     if (marker.popplerVersion === manifest.popplerVersion && JSON.stringify(marker.packages) === JSON.stringify(pins) &&
-        marker.fontsConfSha256 === digest(await fs.readFile(fontsConf)) &&
+        marker.fontsConfSha256 === digest(await fs.readFile(fontsConf(key))) &&
         JSON.stringify(marker.files) === JSON.stringify(await inventory(out))) {
       checkLayout(out, key);
       console.log(`[poppler] ${key}: verified existing runtime`);
@@ -176,14 +172,14 @@ async function fetchTarget(key) {
     await assemble(key, target, work, assembled);
     if (canExecute(key)) {
       const { glyphs } = checkExecution(assembled, key);
-      console.log(`[poppler] ${key}: tools run without Homebrew (${glyphs} substituted glyphs)`);
+      console.log(`[poppler] ${key}: tools run from the bundled runtime alone (${glyphs} substituted glyphs)`);
     } else {
       console.warn(`[poppler] ${key}: this host cannot execute ${key}; checked structure only`);
     }
     const files = await inventory(assembled);
     await fs.writeFile(path.join(assembled, 'tex64-runtime.json'), JSON.stringify({
       schema: 1, target: key, popplerVersion: manifest.popplerVersion, channel: manifest.channel, subdir: target.subdir,
-      packages: pins, fontsConfSha256: digest(await fs.readFile(fontsConf)), files,
+      packages: pins, fontsConfSha256: digest(await fs.readFile(fontsConf(key))), files,
     }, null, 2) + '\n');
     // Refuse to overwrite an existing asset; builds must not race running copies.
     try { await fs.lstat(out); throw new Error(`Runtime already exists: ${out}`); }
@@ -209,11 +205,17 @@ async function fetchLegal(keys) {
 }
 
 function targetKeys(args) {
-  if (args.includes('--mac')) return Object.values(TARGET_KEYS);
+  if (args.includes('--mac')) return Object.values(HOST_TARGETS.darwin);
+  const at = args.indexOf('--target');
+  if (at >= 0) {
+    targetOf(args[at + 1]);
+    return [args[at + 1]];
+  }
   const index = args.indexOf('--arch');
   const arch = index >= 0 ? args[index + 1] : os.arch();
-  if (!TARGET_KEYS[arch]) throw new Error(`Unsupported Poppler architecture: ${arch}`);
-  return [TARGET_KEYS[arch]];
+  const key = HOST_TARGETS[process.platform]?.[arch];
+  if (!key) throw new Error(`Unsupported Poppler runtime: ${process.platform}-${arch}`);
+  return [key];
 }
 
 async function main(args = process.argv.slice(2)) {

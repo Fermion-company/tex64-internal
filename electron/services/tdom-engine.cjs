@@ -29,6 +29,7 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 const { NO_FILE_ACCESS } = require("./engine-dir.cjs");
 const { extendTexlivePath, findCommandInDirs } = require("./texlive-paths.cjs");
+const { getPopplerRuntime } = require("./poppler-runtime.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
 const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
@@ -169,6 +170,7 @@ class TdomEngineService {
         : "";
     const pathExists = options.existsSync || fs.existsSync;
     this.fileAccess = options.fileAccess || NO_FILE_ACCESS;
+    this.resourcesPath = options.resourcesPath || null;
     this.envEngineDir = envDir;
     this.explicitEngineDir = options.engineDir;
     const unpackedVendoredDir = options.resourcesPath
@@ -264,7 +266,7 @@ class TdomEngineService {
   }
 
   isAvailable() {
-    if (process.platform === "win32" || !this.engineDir) return false;
+    if (!this.engineDir) return false;
     return this.fileAccess.probeIfAllowed(this.engineDir,
       () => this.existsSync(path.join(this.engineDir, MARKER))) === true;
   }
@@ -930,29 +932,31 @@ class TdomEngineService {
     return "demo-lua.tex";
   }
 
-  needsPdfFallback() {
-    if (process.platform === "win32") return true;
-    // macOS builds bundle Poppler (electron/services/poppler-runtime.cjs);
-    // only TeX Live's lualatex comes from the user. A checkout without
-    // `npm run poppler:fetch` still looks for Poppler on PATH.
-    const { getPopplerRuntime } = require("./poppler-runtime.cjs");
-    const required = getPopplerRuntime() ? ["lualatex"] : ["lualatex", "pdftocairo", "pdftotext", "pdfinfo"];
-    const dirs = this.buildSpawnEnv().PATH.split(path.delimiter);
-    return required.some(name => !findCommandInDirs(name, dirs));
+  // The commands the engine starts that it cannot find. Only TeX Live's
+  // lualatex is the user's: macOS and Windows builds bundle Poppler
+  // (poppler-runtime.cjs). A checkout without `npm run poppler:fetch` looks
+  // for Poppler on PATH.
+  missingEngineTools() {
+    const required = getPopplerRuntime({ resourcesPath: this.resourcesPath })
+      ? ["lualatex"] : ["lualatex", "pdftocairo", "pdftotext", "pdfinfo"];
+    // (Windows PATH entries may be quoted)
+    const dirs = this.buildSpawnEnv().PATH.split(path.delimiter).map(dir => dir.replace(/^"(.*)"$/, "$1"));
+    return required.filter(name => !findCommandInDirs(name, dirs));
   }
 
   buildSpawnEnv() {
-    const { getPopplerRuntime } = require("./poppler-runtime.cjs");
-    const poppler = getPopplerRuntime();
+    const poppler = getPopplerRuntime({ resourcesPath: this.resourcesPath });
     // A Finder-launched app may inherit only the system PATH.
-    const inherited = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    const inherited = [process.env.PATH,
+      ...(process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])]
       .filter(Boolean).join(path.delimiter);
     const env = {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
       PORT: String(this.port),
       // The bundled Poppler bin comes first, so the engine's pdftocairo is
-      // always TeX64's own and never a Homebrew or MacPorts copy.
+      // always TeX64's own: never a Homebrew or MacPorts copy, nor the xpdf
+      // tools of the same names that TeX Live for Windows carries.
       PATH: [poppler?.binDir, extendTexlivePath(inherited)].filter(Boolean).join(path.delimiter),
       ...(poppler ? poppler.env : {}),
       // Boot on the small demo sample (the same one the engine's own tests
@@ -1013,6 +1017,8 @@ class TdomEngineService {
         cwd: this.engineDir,
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: this.buildSpawnEnv(),
+        // (Windows: no console window for the engine or the TeX it starts)
+        windowsHide: true,
       });
       this.proc = proc;
     } catch (error) {

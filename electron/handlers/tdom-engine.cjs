@@ -18,18 +18,20 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
   ipcMain.handle("tex64:tdom:start", (event, program = "lualatex") => result(async () => {
     if (!ownsMainRenderer(event)) return { ok: false };
     const engine = getTdomEngineService();
-    // The engine runs only LuaLaTeX, and only where it can fork (not Windows):
-    // everything else is typeset whole, as a Build does.
-    if (["pdflatex", "xelatex", "uplatex"].includes(program) || process.platform === "win32") {
+    // The engine runs LuaLaTeX on every platform (it forks the resident TeX
+    // on macOS and Linux and clones it with ntdll on Windows). Documents for
+    // the other engines are typeset whole, as a Build does.
+    if (["pdflatex", "xelatex", "uplatex"].includes(program)) {
       if (engine.getStatus().state !== "stopped") engine.stop();
       return { ok: true, fallback: true };
     }
     // What the engine cannot start without is the user's to install; the
     // renderer says so and starts the engine once it is there.
     if (!findTexCommand("lualatex")) return { ok: false, code: "TDOM_TEX_COMMAND_MISSING", command: "lualatex" };
-    if (engine.needsPdfFallback()) {
+    const missing = engine.missingEngineTools();
+    if (missing.length) {
       return { ok: false, code: "TDOM_ENGINE_TOOLS_MISSING",
-        error: "The real-time preview engine cannot find lualatex or Poppler (pdftocairo, pdftotext, pdfinfo) where it starts TeX." };
+        error: `The real-time preview engine cannot find ${missing.join(", ")} where it starts TeX.` };
     }
     const started = await engine.start();
     if (started?.ok && started.url) livePdfFallback.inputs.clear();

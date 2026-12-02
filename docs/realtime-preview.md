@@ -30,7 +30,7 @@ PDFがまだない原稿では、初回の手動ビルドを待たずに通常�
 
 XeLaTeX・pdfLaTeX・upLaTeXの原稿は選択したエンジンでプレビュー用PDFを組みます。upLaTeXではDVIをdvipdfmxでPDFに変換します。標準のdvipdfmxドライバーで画像の寸法が必要なときはアプリがextractbbで取得します。必要な実行ファイルが見つからない場合は問題一覧に名前が表示されます。インストールが済むと原稿を開いたままプレビューを再開します。
 
-LuaLaTeXを選んだ場合も、Windowsでは入力の合間にPDFを組みます。macOSでは常駐エンジンが使うPoppler（`pdftocairo`・`pdftotext`・`pdfinfo`）をアプリに同梱しているため、利用者が用意するのはTeX Liveの`lualatex`だけです（[poppler-runtime.md](poppler-runtime.md)）。入力が続いていても、同じ原稿の組版が終わるたびに紙面が更新されます。別の原稿に切り替えた後や手動のBuildを始めた後は、それ以前の組版結果を破棄します。既存のPDFタブと別ウィンドウで確認できます。組版が終わった後に対象のPDFタブを開いても最新のプレビューを表示します。プレビューの組版に失敗した場合は直前の表示を残します。Buildで保存したPDFは通常どおり利用できます。
+LuaLaTeXの原稿はmacOS・Windows・Linuxのどれでも常駐エンジンで組みます。常駐エンジンが使うPoppler（`pdftocairo`・`pdftotext`・`pdfinfo`）はmacOS版とWindows版のアプリに同梱しているため、利用者が用意するのはTeX Liveの`lualatex`だけです（[poppler-runtime.md](poppler-runtime.md)）。入力の合間にPDFを組む方法はpdfLaTeX・XeLaTeX・upLaTeXの原稿と、Liveで扱う長さを超えた原稿に使います。入力が続いていても、同じ原稿の組版が終わるたびに紙面が更新されます。別の原稿に切り替えた後や手動のBuildを始めた後は、それ以前の組版結果を破棄します。既存のPDFタブと別ウィンドウで確認できます。組版が終わった後に対象のPDFタブを開いても最新のプレビューを表示します。プレビューの組版に失敗した場合は直前の表示を残します。Buildで保存したPDFは通常どおり利用できます。
 
 プロジェクト内の `.tex` ファイルと同じフォルダ構成を一時フォルダに用意します。章を `\include{chapters/part}` で読み込むと、選択したエンジンは一時フォルダの `chapters` に補助ファイルを書き込みます。
 
@@ -53,7 +53,7 @@ LuaLaTeXを選んだ場合も、Windowsでは入力の合間にPDFを組みま�
 | 層 | ファイル | 役割 |
 | --- | --- | --- |
 | main | `electron/services/tdom-engine.cjs` | エンジン解決・spawn（`ELECTRON_RUN_AS_NODE` で `server.js`）・`/open`・編集ストリーム（`/edit`）への送信順の管理 |
-| main | `electron/services/poppler-runtime.cjs` | 同梱 Poppler の解決。`buildSpawnEnv()` が `bin` を PATH の先頭に置き、`FONTCONFIG_FILE`・`FONTCONFIG_PATH` を同梱の `fonts.conf` に向ける。見つかれば `needsPdfFallback()` は `lualatex` だけを PATH で探す |
+| main | `electron/services/poppler-runtime.cjs` | 同梱 Poppler の解決（`Resources/poppler/<platform>-<arch>`）。`buildSpawnEnv()` が `bin` を PATH の先頭に置き、`FONTCONFIG_FILE`・`FONTCONFIG_PATH` を同梱の `fonts.conf` に向ける。見つかれば `missingEngineTools()` は `lualatex` だけを PATH で探す |
 | main | `electron/handlers/tdom-engine.cjs` | IPC `tex64:tdom:{start,stop,push,edit,focus,compile-pdf,supersede-pdf,show-window-pdf}`。エンジン終了の通知 `preview:engineExited` |
 | preload | `electron/preload.cjs` | `window.tex64Tdom` |
 | renderer | `web-src/app/code-live-preview.ts` | 設定購読・全 Monaco モデルの変更イベントを範囲のまま送る（編集を起こしたタスクの直後。同じタスク内の編集は 1 回にまとめる。IME 変換中の変更も同じ）・既存 PDF ビューアと通常の PDF 別ウィンドウへのライブ URL 配信 |
@@ -147,7 +147,9 @@ TDOM の `closure-deferred` は resident の紙面を保持しつつ最新ソー
 
 ## 実行時の前提と保護
 
-- 必須バイナリ: `lualatex`（managed TeX / システム texbin を PATH に前置）、poppler の `pdftocairo` / `pdftotext` / `pdfinfo`、fork shim 初回ビルド用の `cc`（PATH に `/opt/homebrew/bin` `/usr/local/bin` を追加して spawn）。macOS・LinuxのLuaLaTeX原稿は常駐エンジンだけを使う。`lualatex` やPopplerが見つからないときは問題一覧に名前を出し、インストール後に起動し直す。起動の一時的な失敗は間隔を広げながら試し直す。
+- 必須バイナリ: `lualatex`（managed TeX / システム texbin を PATH に前置）、poppler の `pdftocairo` / `pdftotext` / `pdfinfo`（macOS・Windows は同梱。Linux は PATH から探す）、常駐 LuaLaTeX の複製に使うライブラリ。複製用ライブラリは macOS（`tdomfork-darwin-<arch>.so`）と Windows（tdom-engine の `engine/checkpoint/tdomfork-win.c` を配布ビルドで `prebuilt/tdomfork-win32-x64.so` にしたもの）では配布ビルドで作って同梱し、Linux では初回起動時に `cc` でビルドする（PATH に `/opt/homebrew/bin` `/usr/local/bin` を追加して spawn）。どの OS でも LuaLaTeX 原稿は常駐エンジンだけを使う。`lualatex` やPopplerが見つからないときは問題一覧に名前を出し、インストール後に起動し直す。起動の一時的な失敗は間隔を広げながら試し直す。
+- afterPack（`scripts/after-pack.cjs`）は、複製用ライブラリ（`scripts/verify-tdom-shim.cjs`）と Poppler（`scripts/verify-poppler-runtime.cjs`）がパッケージに無ければ macOS と Windows の配布ビルドを失敗させる。
+- `.github/workflows/windows-live-preview.yml` は Windows のランナーでエンジンの同梱、複製用ライブラリのビルド、Poppler の組み立て、パッケージ配置の検査を行い、`scripts/check-live-preview-engine.cjs` で `TdomEngineService` からエンジンを起動して打鍵する（Electron の代わりに Node で動かす。打鍵はアプリと同じく変更範囲で送る）。
 - `TDOM_MAX_CHECKPOINTS=8`（checkpoint 1 個 ≒ 常駐 lualatex fork 1 個 ≒ 100–300MB。エンジン既定の 64 は踏まない）。
 - `TDOM_WORKDIR` は userData 配下の絶対パス（tdom-engine 側に絶対パス対応済み）。
 - 数式の直接編集に使う MathLive / WYSIWYG 資産だけを `app.asar.unpacked` に展開し、`TDOM_HOST_WEB_ROOT` で外部 TDOM プロセスへ渡す。renderer 全体は公開しない。
@@ -160,7 +162,9 @@ TDOM の `closure-deferred` は resident の紙面を保持しつつ最新ソー
 - TDOM の canonical が未着地のあいだは直前の通常 PDF / last-good PDF を保持する。
 - Code の PDF タブはルート `.tex` と同階層の `.pdf` 名で開く。特殊な outDir を使う通常ビルドでは、先にその出力 PDF を開いておくと同じタブが更新される。
 - 直接編集の文字座標抽出は横書きが対象。縦書き・Type3・回転した個別文字は水平カーソルへ変換しない。合字内部の文字境界は実 glyph の送りを分割する。
-- TDOM の増分組版には POSIX の `fork` と Poppler が必要。Windowsでは選択したエンジンで組んだPDFを表示する。
+- TDOM の増分組版には Poppler が必要。常駐 LuaLaTeX の状態は macOS と Linux では `fork`、Windows では ntdll のプロセス複製（`RtlCloneUserProcess`）で保存する。
+- Windows の複製先のプロセスは別のプログラムを起動できない。shell escape で外部コマンドを呼ぶブロック（minted、EPS の自動変換など）は常駐側で組めない。
+- Windows は複製のたびに常駐 LuaLaTeX の専有メモリ全体をコミットに計上する。エンジンは checkpoint の本数をこの計上量で抑える。
 
 ## 実行上の注意
 

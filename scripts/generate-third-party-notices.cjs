@@ -206,12 +206,12 @@ const BUNDLED_BINARIES = [
   },
 ];
 
-// Poppler for the realtime (TDOM) preview, macOS only. Conveyed as unmodified
+// Poppler for the realtime (TDOM) preview, macOS and Windows. Conveyed as unmodified
 // conda-forge builds; the library list comes from the pinned manifest.
 const popplerManifest = require("./poppler-runtime-manifest.json");
 BUNDLED_BINARIES.push({
   name: "Poppler (pdftocairo, pdftotext, pdfinfo) and its libraries",
-  version: `Poppler ${popplerManifest.popplerVersion} (conda-forge builds; macOS only)`,
+  version: `Poppler ${popplerManifest.popplerVersion} (conda-forge builds; macOS and Windows)`,
   license: "GPL-2.0-or-later (Poppler); libraries under the licenses listed below",
   source: "https://poppler.freedesktop.org/",
   note: "Executed by the realtime preview engine as separate programs (not linked " +

@@ -11,9 +11,9 @@
 // embedded client, keeping its own toolbar and chrome. Turning the flag off
 // restores the static PDF everywhere and stops the engine.
 //
-// Where the engine does not run (Windows, and documents built with pdfLaTeX,
-// XeLaTeX or upLaTeX) the same flag typesets the whole document as a Build
-// does, newest text only.
+// The engine runs LuaLaTeX on macOS, Windows and Linux. For documents built
+// with pdfLaTeX, XeLaTeX or upLaTeX the same flag typesets the whole document
+// as a Build does, newest text only.
 import { editorSettings } from "./editor-settings/editor-settings-store.js";
 import { uiText } from "./i18n.js";
 import { getEditorModelPath } from "./editor-session/model-path.js";
@@ -728,7 +728,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             distributeLive(engineUrl, liveGeneration);
         }
     };
-    // ---- the whole-document compile (Windows, pdfLaTeX/XeLaTeX/upLaTeX, past the Live length)
+    // ---- the whole-document compile (pdfLaTeX/XeLaTeX/upLaTeX, past the Live length)
     const drainPdf = async () => {
         var _a, _b;
         if (compilingPdf || !(bridge === null || bridge === void 0 ? void 0 : bridge.compilePdf) || fallbackBuildInProgress)
