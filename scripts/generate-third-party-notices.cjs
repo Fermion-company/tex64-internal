@@ -206,6 +206,33 @@ const BUNDLED_BINARIES = [
   },
 ];
 
+// Poppler for the realtime (TDOM) preview, macOS only. Conveyed as unmodified
+// conda-forge builds; the library list comes from the pinned manifest.
+const popplerManifest = require("./poppler-runtime-manifest.json");
+BUNDLED_BINARIES.push({
+  name: "Poppler (pdftocairo, pdftotext, pdfinfo) and its libraries",
+  version: `Poppler ${popplerManifest.popplerVersion} (conda-forge builds; macOS only)`,
+  license: "GPL-2.0-or-later (Poppler); libraries under the licenses listed below",
+  source: "https://poppler.freedesktop.org/",
+  note: "Executed by the realtime preview engine as separate programs (not linked " +
+    "into TeX64). Binaries and libraries are the unmodified conda-forge packages " +
+    `from ${popplerManifest.channel}, SHA-256 pinned in scripts/poppler-runtime-manifest.json. ` +
+    "Resources/poppler/<platform>-<arch>/legal/<package> holds each package's license files " +
+    "and, for (L)GPL packages, the conda-forge recipe (build scripts and patches). " +
+    "Resources/poppler/legal holds the corresponding upstream source archives for the " +
+    "(L)GPL libraries (Poppler, cairo, GLib, libiconv, gettext/libintl, graphite2), the " +
+    "FreeType License (FreeType is conveyed under the FTL), and the NSS MPL-2.0 text.",
+});
+for (const [key, target] of Object.entries(popplerManifest.targets)) {
+  BUNDLED_BINARIES.push({
+    name: `Poppler runtime libraries (${key})`,
+    version: target.packages.map((item) => `${item.name} ${item.version}`).join(", "),
+    license: [...new Set(target.packages.map((item) => `${item.name}: ${item.license || "see package license files"}`))].join("; "),
+    source: `${popplerManifest.channel}/${target.subdir}/`,
+    note: "Package builds are listed with SHA-256 in scripts/poppler-runtime-manifest.json.",
+  });
+}
+
 lines.push("", "## Bundled binaries (not from npm)", "");
 for (const bin of BUNDLED_BINARIES) {
   lines.push(

@@ -81,11 +81,12 @@ const findAvailablePort = async (preferred = DEFAULT_PORT) => {
   });
 };
 
-const requestJson = (url, { method = "GET", body, timeoutMs = 5_000 } = {}) =>
+const requestJson = (url, { method = "GET", body, timeoutMs = 5_000, agent } = {}) =>
   new Promise((resolve, reject) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = http.request(url, {
       method,
+      ...(agent ? { agent } : {}),
       headers: payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {},
     }, (res) => {
       const chunks = [];
@@ -121,47 +122,14 @@ const requestJson = (url, { method = "GET", body, timeoutMs = 5_000 } = {}) =>
     req.end();
   });
 
-const requestBuffer = (url, { timeoutMs = 5_000, maxBytes = 32 * 1024 * 1024 } = {}) =>
-  new Promise((resolve, reject) => {
-    const req = http.get(url, (res) => {
-      if ((res.statusCode || 500) >= 400) {
-        res.resume();
-        reject(new Error(`tdom request failed (${res.statusCode})`));
-        return;
-      }
-      const chunks = [];
-      let size = 0;
-      res.on("error", reject);
-      res.on("data", (chunk) => {
-        size += chunk.length;
-        if (size > maxBytes) {
-          req.destroy(new Error("tdom PDF exceeds the preview size limit"));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      res.on("end", () => resolve(Buffer.concat(chunks)));
-    });
-    req.setTimeout(timeoutMs, () => req.destroy(new Error("tdom request timed out")));
-    req.on("error", reject);
-  });
-
-// Minimal range edit between two sources (common prefix/suffix trim), so the
-// engine's checkpoint reuse sees a tight dirty range instead of a full-file
-// replacement on every keystroke.
-const diffEdit = (previous, next) => {
-  let start = 0;
-  const maxStart = Math.min(previous.length, next.length);
-  while (start < maxStart && previous.charCodeAt(start) === next.charCodeAt(start)) start += 1;
-  let endPrevious = previous.length;
-  let endNext = next.length;
-  while (endPrevious > start && endNext > start
-    && previous.charCodeAt(endPrevious - 1) === next.charCodeAt(endNext - 1)) {
-    endPrevious -= 1;
-    endNext -= 1;
-  }
-  return { start, end: endPrevious, text: next.slice(start, endNext) };
-};
+// Stream requests (/edit with the stream the last /open began) go out one
+// at a time in the order they were made: the engine applies each range to
+// the text the one before left. The engine answers on accepting them, not on
+// typesetting them, so one at a time costs a local round trip per request.
+// A fresh connection each: a reused one the engine closed while idle would
+// drop a request whose arrival is then unknown.
+const createEditAgent = () => new http.Agent({ keepAlive: false, maxSockets: 1 });
+const EDIT_ACCEPT_TIMEOUT_MS = 120_000;
 
 const isWithin = (root, candidate) => {
   const rel = path.relative(root, candidate);
@@ -241,13 +209,21 @@ class TdomEngineService {
     this.state = "stopped";
     this.lastError = null;
     this.stderrTail = [];
-    this.lastSource = null;
+    this.opened = false;
     this.lastPath = null;
     this.lastProjectRoot = null;
     this.lastSessionKey = null;
-    this.lastOverlays = new Map();
     this.diskRoot = null;
-    this.lastAcceptedSrcRev = null;
+    // { id, seq }: the engine's edit stream for the open document
+    this.stream = null;
+    this.editAgent = null;
+    // The renderer's last full push; edits made before it are in its snapshot.
+    this.syncId = 0;
+    // Pushes and edits that are still to reach the stream, in call order.
+    this.streamOps = 0;
+    // A window's live chapter: of a windowed document, only its edits are ranges.
+    this.windowUnit = null;
+    this.onEngineExit = options.onEngineExit || null;
     // Exact queued snapshot objects only. A source/hash key could outlive its
     // original push and incorrectly acknowledge a later identical root after
     // an unrecorded child input changed.
@@ -364,6 +340,7 @@ class TdomEngineService {
         if (current && this.pageLimit.observe(rootPath, pages)) {
           this.stop();
           this.pageLimited = true;
+          this.onEngineExit?.({ pageLimited: true });
           return;
         }
       } catch { /* a busy engine answers the next round */ }
@@ -660,15 +637,13 @@ class TdomEngineService {
     }
   }
 
-  rememberOpenedSnapshot(snapshot, acceptedSrcRev = null) {
+  rememberOpenedSnapshot(snapshot) {
     // an open of another document drops the engine's outer paper
     this.sentOuterKey = null;
-    this.lastSource = snapshot.source;
+    this.opened = true;
     this.lastPath = snapshot.filePath;
     this.lastProjectRoot = snapshot.projectRoot;
     this.lastSessionKey = snapshot.sessionKey;
-    this.lastOverlays = new Map(snapshot.overlays);
-    this.lastAcceptedSrcRev = Number.isInteger(acceptedSrcRev) ? acceptedSrcRev : null;
   }
 
   consumeFulfilledBuildOpen(snapshot) {
@@ -813,7 +788,7 @@ class TdomEngineService {
         const acceptedSrcRev = Number.isInteger(opened?.report?.srcRev)
           ? opened.report.srcRev
           : Number.isInteger(opened?.canonicalBuild?.rev) ? opened.canonicalBuild.rev : null;
-        this.rememberOpenedSnapshot(snapshot, acceptedSrcRev);
+        this.rememberOpenedSnapshot(snapshot);
         this.fulfilledBuildOpenAcks.set(snapshot, acceptedSrcRev);
         response = { opened: true,
           ...(Number.isInteger(acceptedSrcRev) ? { srcRev: acceptedSrcRev } : {}),
@@ -957,11 +932,18 @@ class TdomEngineService {
 
   needsPdfFallback() {
     if (process.platform === "win32") return true;
+    // macOS builds bundle Poppler (electron/services/poppler-runtime.cjs);
+    // only TeX Live's lualatex comes from the user. A checkout without
+    // `npm run poppler:fetch` still looks for Poppler on PATH.
+    const { getPopplerRuntime } = require("./poppler-runtime.cjs");
+    const required = getPopplerRuntime() ? ["lualatex"] : ["lualatex", "pdftocairo", "pdftotext", "pdfinfo"];
     const dirs = this.buildSpawnEnv().PATH.split(path.delimiter);
-    return ["lualatex", "pdftocairo", "pdftotext", "pdfinfo"].some(name => !findCommandInDirs(name, dirs));
+    return required.some(name => !findCommandInDirs(name, dirs));
   }
 
   buildSpawnEnv() {
+    const { getPopplerRuntime } = require("./poppler-runtime.cjs");
+    const poppler = getPopplerRuntime();
     // A Finder-launched app may inherit only the system PATH.
     const inherited = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
       .filter(Boolean).join(path.delimiter);
@@ -969,7 +951,10 @@ class TdomEngineService {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
       PORT: String(this.port),
-      PATH: extendTexlivePath(inherited),
+      // The bundled Poppler bin comes first, so the engine's pdftocairo is
+      // always TeX64's own and never a Homebrew or MacPorts copy.
+      PATH: [poppler?.binDir, extendTexlivePath(inherited)].filter(Boolean).join(path.delimiter),
+      ...(poppler ? poppler.env : {}),
       // Boot on the small demo sample (the same one the engine's own tests
       // boot); the real document arrives via POST /open right after.
       TDOM_SAMPLE: process.env.TDOM_SAMPLE || this.pickBootSample(),
@@ -1052,12 +1037,8 @@ class TdomEngineService {
         this.assertLifecycle(generation);
         if (this.proc !== proc) throw new Error("Live preview process changed during startup.");
         this.state = "ready";
-        this.lastSource = null;
-        this.lastPath = null;
-        this.lastProjectRoot = null;
-        this.lastSessionKey = null;
-        this.lastOverlays.clear();
-        this.diskRoot = null;
+        this.forgetDocument();
+        this.editAgent = createEditAgent();
         // A Build may have begun while the child was starting. Apply its
         // resource lease before start() lets any pending /open proceed.
         await this.applyActiveBuildLease();
@@ -1078,22 +1059,32 @@ class TdomEngineService {
     throw error;
   }
 
-  handleEnd(proc, error) {
-    if (proc && this.proc !== proc) return;
-    this.proc = null;
-    this.port = null;
-    this.state = "stopped";
-    this.lastSource = null;
+  // What the engine holds of the document; nothing once it is gone or restarted.
+  forgetDocument() {
+    this.opened = false;
     this.lastPath = null;
     this.lastProjectRoot = null;
     this.lastSessionKey = null;
-    this.lastOverlays.clear();
     this.diskRoot = null;
-    this.lastAcceptedSrcRev = null;
+    this.stream = null;
+    this.windowUnit = null;
+  }
+
+  handleEnd(proc, error) {
+    if (proc && this.proc !== proc) return;
+    const unexpected = Boolean(proc);
+    this.proc = null;
+    this.port = null;
+    this.state = "stopped";
+    this.forgetDocument();
+    this.editAgent?.destroy();
+    this.editAgent = null;
     this.fulfilledBuildOpenAcks = new WeakMap();
     this.pendingCanonicalBuilds.clear();
     this.pendingOpenRequest = null;
     this.lastError = error?.message || null;
+    // The renderer restarts the engine at once instead of finding out on its next poll.
+    if (unexpected) this.onEngineExit?.({ error: this.lastError });
   }
 
   async openDocument(snapshot, { canonicalBuild = null } = {}) {
@@ -1106,6 +1097,8 @@ class TdomEngineService {
       this.pendingOpenRequest = pending;
     }
     const fullOverlays = [...snapshot.overlays].map(([filePath, text]) => ({ filePath, text }));
+    // the open ends the engine's stream whether it succeeds or not
+    this.stream = null;
     try {
       const promise = requestJson(`${this.url}/open`, {
         method: "POST",
@@ -1125,6 +1118,9 @@ class TdomEngineService {
       try { opened = await promise; }
       finally { if (this.inFlightOpen === opening) this.inFlightOpen = null; }
       if (this.pendingOpenRequest === pending) this.pendingOpenRequest = null;
+      // Every later change of this document goes to the engine as ranges in this stream.
+      this.stream = typeof opened?.editStream === "string" ? { id: opened.editStream, seq: 0 } : null;
+      if (!this.stream) console.warn("[tdom] The engine opened the document without an edit stream.");
       return opened;
     } catch (error) {
       // A timeout/socket failure does not prove the server abandoned the
@@ -1138,9 +1134,9 @@ class TdomEngineService {
     }
   }
 
-  // Push the configured root plus dirty project buffers. The service turns
-  // root changes into a minimal range edit and child buffers into overlay
-  // deltas; switching tabs within one project never reopens the engine.
+  // The configured root plus the renderer's buffers: opened as a document,
+  // or, while the engine holds it, sent whole into its edit stream (the
+  // engine keeps only what differs). Keystrokes do not come this way (edit).
   resolvePushSnapshot(payload = {}) {
     const workspaceRoot = typeof payload.workspaceRoot === "string" && path.isAbsolute(payload.workspaceRoot)
       ? path.resolve(payload.workspaceRoot) : null;
@@ -1199,11 +1195,12 @@ class TdomEngineService {
     const generation = this.lifecycleGeneration;
     const snapshot = this.resolvePushSnapshot(payload);
     trace?.marks.push(["snapshot", Date.now()]);
+    // Edits the renderer makes after this push are ranges into its snapshot:
+    // they wait for it, and earlier ones are in it.
+    this.syncId = payload.sync;
+    this.streamOps += 1;
     const normalizedPath = snapshot.filePath;
-    const pathChanged = normalizedPath !== this.lastPath;
-    const sessionChanged = snapshot.sessionKey !== this.lastSessionKey;
-    const requiresOpen = snapshot.fresh || pathChanged || sessionChanged ||
-      this.lastSource === null || this.pendingOpenRequest !== null;
+    const requiresOpen = this.needsOpen(snapshot);
     const mainFile = snapshot.projectRoot && snapshot.filePath
       ? path.relative(snapshot.projectRoot, snapshot.filePath).split(path.sep).join("/")
       : null;
@@ -1225,9 +1222,7 @@ class TdomEngineService {
       trace?.marks.push(["queue", Date.now()]);
       // Asked when the engine would have to open the document; while it
       // holds it, the page watch follows its length.
-      const opens = snapshot.fresh || normalizedPath !== this.lastPath ||
-        snapshot.sessionKey !== this.lastSessionKey || this.lastSource === null ||
-        this.pendingOpenRequest !== null;
+      const opens = this.needsOpen(snapshot);
       const length = opens ? await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot)
         : { limited: false };
       this.assertLifecycle(generation);
@@ -1241,12 +1236,10 @@ class TdomEngineService {
           ...(window?.pending ? { pending: true } : {}) };
       }
       this.windowedPath = window ? normalizedPath : null;
+      this.windowUnit = window?.unitPath ?? null;
       this.windowOuter = window?.outer ?? null;
       this.pageLimited = false;
-      let pathChangedNow = normalizedPath !== this.lastPath;
-      let sessionChangedNow = snapshot.sessionKey !== this.lastSessionKey;
-      let requiresOpenNow = snapshot.fresh || pathChangedNow || sessionChangedNow ||
-        this.lastSource === null || this.pendingOpenRequest !== null;
+      const requiresOpenNow = this.needsOpen(snapshot);
       // A Build completed while Realtime was off. On the first later open,
       // reacquire the same resource lease and let the engine validate the
       // persisted-in-process candidate. Rejection still performs a normal
@@ -1273,7 +1266,7 @@ class TdomEngineService {
             console.info("[tdom] Build import not adopted:", imported?.reason ?? "unknown");
           }
           if (imported?.opened) {
-            return { ok: true, url: this.url,
+            return { ok: true, url: this.url, ...this.pushFacts(),
               ...(Number.isInteger(imported?.srcRev) ? { srcRev: imported.srcRev } : {}) };
           }
         } catch (error) {
@@ -1295,21 +1288,30 @@ class TdomEngineService {
       // start()/lease waiting can take long enough for Build adoption to
       // update the resident bookkeeping. Re-evaluate every decision which
       // controls /open only after that wait has finished.
-      pathChangedNow = normalizedPath !== this.lastPath;
-      sessionChangedNow = snapshot.sessionKey !== this.lastSessionKey;
-      requiresOpenNow = snapshot.fresh || pathChangedNow || sessionChangedNow ||
-        this.lastSource === null || this.pendingOpenRequest !== null;
       // Source revision the engine accepted for this snapshot; the renderer
       // keeps a Build-owned PDF until Live presents at least this revision.
       let acceptedSrcRev = null;
-      const editTimeout = this.startTimeoutMs;
-      if (
-        snapshot.fresh ||
-        pathChangedNow ||
-        sessionChangedNow ||
-        this.lastSource === null ||
-        this.pendingOpenRequest !== null
-      ) {
+      let synced = null;
+      if (!this.needsOpen(snapshot)) {
+        trace?.marks.push(["post", Date.now()]);
+        synced = await this.dispatchStream({
+          resync: true,
+          replaceOverlays: true,
+          edits: [{ full: snapshot.source },
+            ...[...snapshot.overlays].map(([file, text]) => ({ file, full: text }))],
+          ...(Number.isFinite(Number(payload.clientEditAtEpochMs))
+            ? { clientEditAtEpochMs: Number(payload.clientEditAtEpochMs) } : {}),
+        });
+        this.assertLifecycle(generation);
+        if (trace) {
+          trace.marks.push(["answered", Date.now()]);
+          console.info("[tdom] push trace", trace.marks.map(([name, at]) => `${name} +${at - trace.at}`).join(" "));
+        }
+        // An engine that no longer holds this text in its stream opens it again.
+        if (!synced.ok) this.stream = null;
+        else acceptedSrcRev = synced.srcRev;
+      }
+      if (!synced?.ok) {
         // /open may bootstrap a full document. Incremental /edit below stays
         // live during Build; the engine lease suppresses only its heavy
         // canonical fallback work.
@@ -1317,63 +1319,13 @@ class TdomEngineService {
         this.assertLifecycle(generation);
         acceptedSrcRev = opened?.srcRev;
         if (opened?.fulfilled) {
-          return { ok: true, url: this.url,
+          return { ok: true, url: this.url, ...this.pushFacts(),
             ...(Number.isInteger(acceptedSrcRev) ? { srcRev: acceptedSrcRev } : {}) };
         }
-        this.rememberOpenedSnapshot(snapshot, acceptedSrcRev);
-      } else {
-        const overlays = [];
-        for (const [filePath, text] of snapshot.overlays) {
-          if (this.lastOverlays.get(filePath) !== text) overlays.push({ filePath, text });
-        }
-        const removeOverlays = [...this.lastOverlays.keys()].filter((filePath) => !snapshot.overlays.has(filePath));
-        const sourceChanged = snapshot.source !== this.lastSource;
-        if (!sourceChanged && !overlays.length && !removeOverlays.length) {
-          return { ok: true, url: this.url };
-        }
-        const edit = sourceChanged ? diffEdit(this.lastSource, snapshot.source) : { start: 0, end: 0, text: "" };
-        trace?.marks.push(["post", Date.now()]);
-        try {
-          acceptedSrcRev = (await requestJson(`${this.url}/edit`, {
-            method: "POST",
-            body: {
-              ...edit,
-              // only the revision is read from the answer; the pages go to the viewer over the event stream
-              slim: true,
-              ...(Number.isFinite(Number(payload.clientEditAtEpochMs))
-                ? { clientEditAtEpochMs: Number(payload.clientEditAtEpochMs) }
-                : {}),
-              ...(overlays.length ? { overlays } : {}),
-              ...(removeOverlays.length ? { removeOverlays } : {}),
-            },
-            timeoutMs: editTimeout,
-          }))?.srcRev;
-          this.assertLifecycle(generation);
-          this.lastSource = snapshot.source;
-          this.lastOverlays = new Map(snapshot.overlays);
-          this.lastAcceptedSrcRev = Number.isInteger(acceptedSrcRev) ? acceptedSrcRev : null;
-          if (trace) {
-            trace.marks.push(["answered", Date.now()]);
-            console.info("[tdom] push trace", trace.marks.map(([name, at]) => `${name} +${at - trace.at}`).join(" "));
-          }
-        } catch (error) {
-          // Engine and service disagree about the source (restart, external
-          // change) — resync with a fresh open rather than compounding.
-          // The edit outcome is not trusted, so this is a deliberate resync,
-          // distinct from retrying any earlier timed-out open.
-          this.assertLifecycle(generation);
-          this.pendingOpenRequest = null;
-          const opened = await this.openAfterBuildLease(snapshot);
-          this.assertLifecycle(generation);
-          acceptedSrcRev = opened?.srcRev;
-          if (opened?.fulfilled) {
-            return { ok: true, url: this.url,
-              ...(Number.isInteger(acceptedSrcRev) ? { srcRev: acceptedSrcRev } : {}) };
-          }
-          this.rememberOpenedSnapshot(snapshot, acceptedSrcRev);
-        }
+        this.rememberOpenedSnapshot(snapshot);
       }
-      return { ok: true, url: this.url, ...(Number.isInteger(acceptedSrcRev) ? { srcRev: acceptedSrcRev } : {}) };
+      return { ok: true, url: this.url, ...this.pushFacts(),
+        ...(Number.isInteger(acceptedSrcRev) ? { srcRev: acceptedSrcRev } : {}) };
     };
     const watched = () => run().then(async (answer) => {
       if (answer?.ok && !answer.limited) {
@@ -1385,11 +1337,111 @@ class TdomEngineService {
     });
     const result = this.pushQueue.then(watched, watched);
     this.pushQueue = result.then(() => undefined, () => undefined);
+    void result.finally(() => { this.streamOps -= 1; }).catch(() => {});
     return result;
   }
 
+  needsOpen(snapshot) {
+    return snapshot.fresh || snapshot.filePath !== this.lastPath || snapshot.sessionKey !== this.lastSessionKey ||
+      !this.opened || !this.stream || this.pendingOpenRequest !== null;
+  }
+
+  // What the renderer needs to know to send its edits as ranges.
+  pushFacts() {
+    return { windowed: Boolean(this.windowedPath) };
+  }
+
+  // One request into the engine's edit stream, sent now: requests leave in
+  // the order of these calls. Answers { ok, srcRev? } or { ok: false, resync }.
+  dispatchStream(fields) {
+    const stream = this.stream;
+    if (!stream || !this.editAgent || !this.url || !this.isRunning()) return Promise.resolve({ ok: false, resync: true });
+    stream.seq += 1;
+    return requestJson(`${this.url}/edit`, {
+      method: "POST",
+      agent: this.editAgent,
+      body: { stream: stream.id, seq: stream.seq, ...fields },
+      timeoutMs: EDIT_ACCEPT_TIMEOUT_MS,
+    }).then((answer) => ({ ok: true, ...(Number.isInteger(answer?.minSrcRev) ? { srcRev: answer.minSrcRev } : {}) }),
+      (error) => {
+        // "resync": the engine keeps the stream and waits for the whole text.
+        // Anything else leaves its text unknown, and the document is opened again.
+        if (!(error?.statusCode === 409 && error.response?.reason === "resync") && this.stream === stream) this.stream = null;
+        if (!(error?.statusCode === 409)) console.warn("[tdom] edit stream request failed:", error?.message ?? error);
+        return { ok: false, resync: true };
+      });
+  }
+
+  // The renderer's edits since its last push, as its editor reported them:
+  // [{ path, changes: [{ offset, length, text }] | full | closed }]. Nothing
+  // here reads or compares a whole file; that is done once per file per push,
+  // when the renderer sends it whole.
+  edit(payload = {}) {
+    if (payload.sync !== this.syncId) return Promise.resolve({ ok: true, stale: true });
+    if (this.streamOps === 0) return this.sendEdits(payload);
+    this.streamOps += 1;
+    let answer;
+    const step = this.pushQueue.then(() => {
+      this.streamOps -= 1;
+      answer = payload.sync === this.syncId ? this.sendEdits(payload) : Promise.resolve({ ok: true, stale: true });
+    });
+    this.pushQueue = step.then(() => undefined, () => undefined);
+    return step.then(() => answer);
+  }
+
+  sendEdits(payload) {
+    const rootPath = this.lastPath;
+    const projectRoot = this.lastProjectRoot;
+    const failed = () => {
+      // Later edits are ranges into a text the engine no longer gets; the
+      // renderer's next push carries it whole.
+      if (payload.sync === this.syncId) this.syncId = -1;
+      return Promise.resolve({ ok: false, resync: true });
+    };
+    if (!this.stream || !rootPath) return failed();
+    const edits = [];
+    for (const item of Array.isArray(payload.edits) ? payload.edits : []) {
+      if (typeof item?.path !== "string" || !item.path) continue;
+      const file = projectRoot ? path.resolve(projectRoot, item.path) : path.resolve(item.path);
+      if (projectRoot && !isWithin(projectRoot, file)) continue;
+      const isRoot = file === rootPath;
+      // a single file's session reads nothing else from the editor
+      if (!isRoot && !projectRoot) continue;
+      if (this.windowedPath) {
+        // The window rewrites the root and empties every chapter but one.
+        if (isRoot) return failed();
+        if (file !== this.windowUnit) continue;
+      }
+      const target = isRoot ? {} : { file };
+      if (item.closed === true) {
+        if (!isRoot) {
+          edits.push({ file, remove: true });
+          continue;
+        }
+        let text;
+        try { text = fs.readFileSync(rootPath, "utf8"); } catch { return failed(); }
+        edits.push({ full: text });
+      } else if (typeof item.full === "string") {
+        edits.push({ ...target, full: item.full });
+      } else {
+        for (const change of Array.isArray(item.changes) ? item.changes : []) {
+          if (!Number.isSafeInteger(change?.offset) || !Number.isSafeInteger(change?.length) || typeof change?.text !== "string") {
+            return failed();
+          }
+          edits.push({ ...target, start: change.offset, end: change.offset + change.length, text: change.text });
+        }
+      }
+    }
+    if (!edits.length) return Promise.resolve({ ok: true });
+    return this.dispatchStream({
+      edits,
+      ...(Number.isFinite(Number(payload.clientEditAtEpochMs))
+        ? { clientEditAtEpochMs: Number(payload.clientEditAtEpochMs) } : {}),
+    }).then((answer) => answer.ok ? answer : failed());
+  }
+
   async focus(payload = {}) {
-    if (!this.isRunning() || this.state !== "ready" || this.lastSource === null) {
+    if (!this.isRunning() || this.state !== "ready" || !this.opened) {
       return { ok: false, error: "live preview engine is not ready" };
     }
     const offset = Number(payload.offset);
@@ -1400,55 +1452,6 @@ class TdomEngineService {
       timeoutMs: 2_000,
     });
     return { ok: true, ...response };
-  }
-
-  async snapshot(payload = {}) {
-    if (!this.isRunning() || this.state !== "ready" || !this.url) {
-      return { ok: false, error: "live preview engine is not ready" };
-    }
-    const { url, lifecycleGeneration, lastPath, lastProjectRoot } = this;
-    const documentChanged = () => lifecycleGeneration !== this.lifecycleGeneration || url !== this.url ||
-      lastPath !== this.lastPath || lastProjectRoot !== this.lastProjectRoot;
-    const status = await requestJson(`${url}/status`, { timeoutMs: 2_000 });
-    if (documentChanged()) return { ok: false, error: "live preview document changed during snapshot" };
-    const documentEpoch = Number(status?.documentEpoch) || 0;
-    const generation = Number(status?.canonical?.id) || 0;
-    const afterGeneration = Number(payload.afterGeneration) || 0;
-    const unchanged = generation === afterGeneration &&
-      (payload.afterDocumentEpoch == null || Number(payload.afterDocumentEpoch) === documentEpoch);
-    if (!generation || unchanged) {
-      return {
-        ok: true,
-        unchanged: true,
-        pending: Boolean(status?.canonical?.inFlight),
-        documentEpoch,
-        generation,
-        error: status?.canonical?.error || null,
-      };
-    }
-    const pdf = await requestBuffer(`${url}/canonical.pdf?c=${generation}&documentEpoch=${documentEpoch}`, { timeoutMs: 10_000 });
-    if (documentChanged()) return { ok: false, error: "live preview document changed during snapshot" };
-    if (!pdf.length || !pdf.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
-      throw new Error("tdom returned an invalid PDF snapshot");
-    }
-    let pdfPath = null;
-    if (this.lastPath && this.lastProjectRoot && isWithin(this.lastProjectRoot, this.lastPath)) {
-      pdfPath = path.relative(this.lastProjectRoot, this.lastPath)
-        .split(path.sep)
-        .join("/")
-        .replace(/\.tex$/i, ".pdf");
-    }
-    return {
-      ok: true,
-      unchanged: false,
-      documentEpoch,
-      generation,
-      path: pdfPath,
-      mainFile: pdfPath ? pdfPath.replace(/\.pdf$/i, ".tex") : null,
-      mimeType: "application/pdf",
-      byteSize: pdf.length,
-      data: pdf.toString("base64"),
-    };
   }
 
   // Where the paper Live shows puts a source line, for a Jump the last Build
@@ -1579,13 +1582,9 @@ class TdomEngineService {
     this.proc = null;
     this.port = null;
     this.state = "stopped";
-    this.lastSource = null;
-    this.lastPath = null;
-    this.lastProjectRoot = null;
-    this.lastSessionKey = null;
-    this.lastOverlays.clear();
-    this.diskRoot = null;
-    this.lastAcceptedSrcRev = null;
+    this.forgetDocument();
+    this.editAgent?.destroy();
+    this.editAgent = null;
     this.fulfilledBuildOpenAcks = new WeakMap();
     this.pendingCanonicalBuilds.clear();
     this.pendingOpenRequest = null;
@@ -1608,5 +1607,4 @@ module.exports = {
   TdomEngineService,
   DEFAULT_PORT,
   DEFAULT_DOCUMENT_OPEN_TIMEOUT_MS,
-  diffEdit,
 };

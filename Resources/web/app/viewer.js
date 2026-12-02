@@ -208,7 +208,7 @@ export const createViewer = (deps) => {
         }
     };
     window.addEventListener("message", (event) => {
-        var _a, _b, _c, _d, _e, _f, _g, _h;
+        var _a, _b, _c, _d, _e, _f, _g;
         if (!(deps.editorViewerPdf instanceof HTMLIFrameElement)) {
             return;
         }
@@ -320,21 +320,15 @@ export const createViewer = (deps) => {
             }));
             return;
         }
-        if (payload.type === "live-empty-error") {
-            const preview = matchingLivePreview();
-            if (preview && !preview.hold)
-                (_d = deps.onEmptyLiveError) === null || _d === void 0 ? void 0 : _d.call(deps, payload.payload);
-            return;
-        }
         if (payload.type === "live-runtime-error") {
             if (!matchingLivePreview())
                 return;
             const error = payload.payload;
             if (error == null)
-                (_e = deps.onLiveRuntimeError) === null || _e === void 0 ? void 0 : _e.call(deps, null);
+                (_d = deps.onLiveRuntimeError) === null || _d === void 0 ? void 0 : _d.call(deps, null);
             else if ((error.code === "TDOM_SHIM_UNAVAILABLE" || error.code === "TDOM_STRUCTURED_BOOT_FAILED" || error.code === "TDOM_TEX_ERROR") &&
                 typeof error.message === "string" && error.message.trim()) {
-                (_f = deps.onLiveRuntimeError) === null || _f === void 0 ? void 0 : _f.call(deps, error.message);
+                (_e = deps.onLiveRuntimeError) === null || _e === void 0 ? void 0 : _e.call(deps, error.message);
             }
             return;
         }
@@ -343,7 +337,7 @@ export const createViewer = (deps) => {
                 return;
             const request = parseLiveSourceRequest(payload.payload);
             if (request)
-                (_g = deps.onLiveSourceRequest) === null || _g === void 0 ? void 0 : _g.call(deps, request);
+                (_f = deps.onLiveSourceRequest) === null || _f === void 0 ? void 0 : _f.call(deps, request);
             return;
         }
         if (payload.type === "live-edit-anchor") {
@@ -377,7 +371,7 @@ export const createViewer = (deps) => {
                 return;
             const request = parseLiveEditRequest(payload.payload);
             if (request)
-                (_h = deps.onLiveEditRequest) === null || _h === void 0 ? void 0 : _h.call(deps, request);
+                (_g = deps.onLiveEditRequest) === null || _g === void 0 ? void 0 : _g.call(deps, request);
         }
     });
     const clearViewerUrl = () => {

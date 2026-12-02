@@ -91,6 +91,8 @@ yarn-error.log*
 
 # Verified build-time Git / GCM runtime and corresponding source archives
 /Resources/git-runtime/
+# Verified build-time Poppler runtime (TDOM preview) and corresponding sources
+/Resources/poppler/
 
 # test folders (testing/README.md だけ追跡)
 /testing/*

@@ -18,7 +18,8 @@ const resetHistory = (history, text) => {
     history.revisions = [];
     history.cost = 0;
 };
-const recordChanges = (history, current, edits) => {
+// One editor event's changes applied to the history's text; false when they do not fit it.
+const recordChanges = (history, edits) => {
     const previous = history.text;
     const changes = [];
     let reconstructed = previous;
@@ -28,19 +29,14 @@ const recordChanges = (history, current, edits) => {
         const { rangeOffset: offset, rangeLength: length, text } = edit;
         if (!Number.isInteger(offset) || !Number.isInteger(length) || length < 0 ||
             offset < 0 || offset + length > reconstructed.length || typeof text !== "string") {
-            resetHistory(history, current);
-            return;
+            return false;
         }
         changes.push({ offset, text, removed: reconstructed.slice(offset, offset + length) });
         reconstructed = reconstructed.slice(0, offset) + text + reconstructed.slice(offset + length);
     }
-    // A flush/EOL normalization or an unsupported event must never invent a map.
-    if (reconstructed !== current) {
-        resetHistory(history, current);
-        return;
-    }
-    if (previous === current && !changes.length)
-        return;
+    const current = reconstructed;
+    if (!changes.length)
+        return true;
     const cost = changes.reduce((sum, change) => sum + 32 + change.text.length + change.removed.length, 0);
     history.revisions.push({ version: history.version, length: previous.length, checksum: history.checksum, changes, cost });
     history.version += 1;
@@ -52,12 +48,42 @@ const recordChanges = (history, current, edits) => {
     while (history.revisions.length > MAX_REVISIONS || history.cost > MAX_CHANGE_UNITS) {
         history.cost -= history.revisions.shift().cost;
     }
+    return true;
 };
+// Fold the queued editor changes into the history. Each one rewrites the
+// whole text, so this runs when the editor is idle or a reader needs the
+// history, never inside a keystroke.
+const fold = (history, model) => {
+    if (history.folding !== null)
+        clearTimeout(history.folding);
+    history.folding = null;
+    const queued = history.queued;
+    if (!queued.length)
+        return;
+    history.queued = [];
+    const current = model.getValue();
+    // A flush replaced the text with one this history never saw.
+    if (queued.includes(null)) {
+        resetHistory(history, current);
+        return;
+    }
+    for (const changes of queued) {
+        if (!recordChanges(history, changes)) {
+            resetHistory(history, current);
+            return;
+        }
+    }
+    // An EOL normalization or an unsupported event must never invent a map.
+    if (history.text !== current)
+        resetHistory(history, current);
+};
+const FOLD_IDLE_MS = 1000;
 export const trackLiveEditModel = (model) => {
     var _a, _b, _c;
     let history = histories.get(model);
     const modelVersion = (_a = model.getVersionId) === null || _a === void 0 ? void 0 : _a.call(model);
     if (history) {
+        fold(history, model);
         if (modelVersion === undefined || history.modelVersion !== modelVersion) {
             const text = model.getValue();
             if (history.text !== text)
@@ -67,19 +93,25 @@ export const trackLiveEditModel = (model) => {
         return history;
     }
     const text = model.getValue();
-    history = { identity: {}, version: 0, modelVersion, text, checksum: 0, revisions: [], cost: 0 };
+    history = { identity: {}, version: 0, modelVersion, text, checksum: 0, revisions: [], cost: 0, queued: [], folding: null };
     histories.set(model, history);
     const tracked = history;
     const contentListener = (_b = model.onDidChangeContent) === null || _b === void 0 ? void 0 : _b.call(model, (event) => {
         var _a;
         if (event.isFlush)
-            resetHistory(tracked, model.getValue());
+            tracked.queued = [null];
         else
-            recordChanges(tracked, model.getValue(), event.changes);
+            tracked.queued.push(event.changes);
         tracked.modelVersion = (_a = model.getVersionId) === null || _a === void 0 ? void 0 : _a.call(model);
+        if (tracked.folding !== null)
+            clearTimeout(tracked.folding);
+        tracked.folding = setTimeout(() => fold(tracked, model), FOLD_IDLE_MS);
     });
     (_c = model.onWillDispose) === null || _c === void 0 ? void 0 : _c.call(model, () => {
         contentListener === null || contentListener === void 0 ? void 0 : contentListener.dispose();
+        if (tracked.folding !== null)
+            clearTimeout(tracked.folding);
+        tracked.queued = [];
         resetHistory(tracked, "");
         histories.delete(model);
     });

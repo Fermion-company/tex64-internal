@@ -120,6 +120,17 @@ jobs:
           git -C "${engine_dir}" checkout --detach "${TDOM_ENGINE_COMMIT}"
           TEX64_TDOM_ENGINE_DIR="${engine_dir}" npm run -s tdom:sync
 
+      # pdftocairo / pdftotext / pdfinfo for the TDOM preview, from the
+      # conda-forge packages pinned in scripts/poppler-runtime-manifest.json.
+      # The runner executes its own architecture's tools without Homebrew
+      # before they are accepted; afterPack fails the build if the packaged
+      # app lacks them.
+      - name: Fetch pinned Poppler runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run -s poppler:fetch -- --arch "${{ matrix.arch }}"
+
       - name: Ensure DMG background assets
         shell: bash
         run: |
@@ -590,7 +601,7 @@ jobs:
           }
 
           $forbiddenPayload = Get-ChildItem $unpacked -File -Recurse | Where-Object {
-            $_.FullName -match '(?i)[\\/](win32[\\/]arm64|win10-arm64|texlab[\\/]darwin-[^\\/]+)[\\/]'
+            $_.FullName -match '(?i)[\\/](win32[\\/]arm64|win10-arm64|texlab[\\/]darwin-[^\\/]+|poppler)[\\/]'
           }
           if ($forbiddenPayload) {
             $forbiddenPayload.FullName | Write-Host

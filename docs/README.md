@@ -10,6 +10,7 @@
 | [preview-cache-design.md](preview-cache-design.md) | Build 成果とプレビューのキャッシュ |
 | [tex-env-detection-and-install-choice.md](tex-env-detection-and-install-choice.md) | TeX 環境の判定とインストールの選択 |
 | [git-runtime.md](git-runtime.md) | 同梱 Git / Git Credential Manager |
+| [poppler-runtime.md](poppler-runtime.md) | 同梱 Poppler（リアルタイムプレビュー用、macOS） |
 | [macos-permissions.md](macos-permissions.md) | macOS のファイルアクセス許可、ローカル署名 |
 | [product-activity.md](product-activity.md) | 製品活動の計測（送る情報の範囲） |
 | [agents-api-trial.md](agents-api-trial.md) | Agents API の開発接続 |

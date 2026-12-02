@@ -233,6 +233,10 @@ const main = async () => {
   await ensureTexlab();
   if (process.platform === "darwin") {
     execInherit(process.execPath, [resolvePath("scripts", "fetch-git-runtime.cjs"), "--mac"]);
+    // Poppler for the TDOM preview. Release jobs set TEX64_TARGET_ARCH, so
+    // each macOS package carries only its own architecture's tools.
+    const arch = process.env.TEX64_TARGET_ARCH;
+    execInherit(process.execPath, [resolvePath("scripts", "fetch-poppler-runtime.cjs"), ...(arch ? ["--arch", arch] : ["--mac"])]);
   }
 };
 

@@ -18,24 +18,23 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
   ipcMain.handle("tex64:tdom:start", (event, program = "lualatex") => result(async () => {
     if (!ownsMainRenderer(event)) return { ok: false };
     const engine = getTdomEngineService();
-    if (["pdflatex", "xelatex", "uplatex"].includes(program)) {
+    // The engine runs only LuaLaTeX, and only where it can fork (not Windows):
+    // everything else is typeset whole, as a Build does.
+    if (["pdflatex", "xelatex", "uplatex"].includes(program) || process.platform === "win32") {
       if (engine.getStatus().state !== "stopped") engine.stop();
       return { ok: true, fallback: true };
     }
-    if (!engine.needsPdfFallback()) {
-      try {
-        const result = await engine.start();
-        if (result?.ok && result.url) livePdfFallback.inputs.clear();
-        return result;
-      }
-      catch (error) {
-        if (error?.code === "TDOM_CANCELLED" || isBlocked()) throw error;
-        console.warn("[tdom] Using LuaLaTeX PDF preview after startup failed:", error?.message);
-      }
+    // What the engine cannot start without is the user's to install; the
+    // renderer says so and starts the engine once it is there.
+    if (!findTexCommand("lualatex")) return { ok: false, code: "TDOM_TEX_COMMAND_MISSING", command: "lualatex" };
+    if (engine.needsPdfFallback()) {
+      return { ok: false, code: "TDOM_ENGINE_TOOLS_MISSING",
+        error: "The real-time preview engine cannot find lualatex or Poppler (pdftocairo, pdftotext, pdfinfo) where it starts TeX." };
     }
-    return { ok: true, fallback: true };
+    const started = await engine.start();
+    if (started?.ok && started.url) livePdfFallback.inputs.clear();
+    return started;
   }));
-  ipcMain.handle("tex64:tdom:status", () => getTdomEngineService().getStatus());
   ipcMain.handle("tex64:tdom:stop", () => {
     pdfWindowManager.closeUnbuiltWindow();
     livePdfFallback.stop();
@@ -69,8 +68,8 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
     if (request.action === "edit") return livePdfFallback.editPaper(owner, request, sendToRenderer);
     return { ok: false };
   }, true));
-  ipcMain.handle("tex64:tdom:supersede-pdf", (event, requestId, abandon) => {
-    if (ownsMainRenderer(event)) livePdfFallback.supersede(requestId, abandon === true);
+  ipcMain.handle("tex64:tdom:supersede-pdf", (event, requestId) => {
+    if (ownsMainRenderer(event)) livePdfFallback.supersede(requestId);
   });
   ipcMain.handle("tex64:tdom:command-available", (event, command) =>
     ownsMainRenderer(event) && (isBuildEngine(command) || ["dvipdfmx", "extractbb", "bibtex", "upbibtex", "biber"].includes(command)) &&
@@ -90,9 +89,11 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
     return { ok: true };
   });
   ipcMain.handle("tex64:tdom:push", (_event, payload) => result(() => getTdomEngineService().push(payload)));
+  // Keystrokes: called in the order the renderer sends them, and each is on
+  // its way to the engine before the next is handled (edit never awaits first).
+  ipcMain.handle("tex64:tdom:edit", (event, payload) => ownsMainRenderer(event)
+    ? result(() => getTdomEngineService().edit(payload)) : { ok: false });
   ipcMain.handle("tex64:tdom:focus", (_event, payload) => result(() => getTdomEngineService().focus(payload)));
-  ipcMain.handle("tex64:tdom:snapshot", (_event, payload) =>
-    result(() => getTdomEngineService().snapshot(payload)));
   ipcMain.handle("tex64:tdom:set-window-preview", (event, payload) => {
     if (!ownsMainRenderer(event)) return { ok: false, error: "Invalid live preview owner." };
     if (payload == null) {

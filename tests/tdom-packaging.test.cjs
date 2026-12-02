@@ -66,7 +66,7 @@ for (const [arch, id] of [["arm64", 3], ["x64", 1]]) {
     const config = require("../package.json");
     assert.ok(config.build.asarUnpack.includes("Resources/tdom-engine/**"));
     assert.ok(config.build.mac.files.includes("Resources/**"));
-    assert.equal(config.build.afterPack, "scripts/verify-tdom-shim.cjs");
+    assert.equal(config.build.afterPack, "scripts/after-pack.cjs");
     assert.match(config.scripts["dist:prep"], /prepare-tdom-shim/);
     fs.writeFileSync(helper + ".sha256", "stale");
     assert.throws(() => verifyPackagedShim({ appOutDir: root, electronPlatformName: "darwin", arch: id }), /Stale packaged SyncTeX/);

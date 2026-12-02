@@ -26,7 +26,6 @@ const { readFileUpTo } = require("./bounded-file-read.cjs");
 
 const querySyncTeX = promisify(execFile);
 
-const SUPERSEDED_IDLE_MS = 30_000;
 const INLINE_PDF_BYTES = 16 * 1024 * 1024;
 const { previewSearchPaths, recordedProjectPath, SOURCE_EXTENSION } = require("./live-pdf-paths.cjs");
 
@@ -158,13 +157,11 @@ async function mathInputFiles({ root, rootFile, temp, cwd, aliases, recorder, is
 }
 
 class LivePdfFallback {
-  constructor(workspace, onInputsChanged = () => {}, onPaperEditing = () => {}) {
+  constructor(workspace, onInputsChanged = () => {}) {
     this.inputs = new LivePdfInputs(onInputsChanged);
     this.onInputsChanged = onInputsChanged;
     this.workspace = workspace;
     this.editSessions = new Map();
-    this.editEpoch = 0;
-    this.onPaperEditing = onPaperEditing;
     this.clicks = new Map();
     this.compiler = new BuildService();
     this.running = null;
@@ -192,27 +189,13 @@ class LivePdfFallback {
     }
   }
 
-  supersede(requestId, abandon) {
+  // Newer text has arrived: the run in progress typesets a manuscript nobody
+  // will read, so it stops now and the newest text starts in its place.
+  supersede(requestId) {
     const job = this.running;
     if (!job || !requestId || job.id !== requestId) return;
-    if (abandon) {
-      this.generation += 1;
-      this.compiler.cancelCurrentRun();
-      return;
-    }
-    if (job.timer) return;
-    // A large document may need minutes to typeset. Leave a progressing
-    // run alone. A quiet, obsolete run must yield to the corrected source.
-    const whenQuiet = () => {
-      if (this.running !== job) return;
-      const remaining = job.progressAt + SUPERSEDED_IDLE_MS - Date.now();
-      if (remaining <= 0) this.compiler.cancelCurrentRun();
-      else {
-        job.timer = setTimeout(whenQuiet, remaining);
-        job.timer.unref();
-      }
-    };
-    whenQuiet();
+    this.generation += 1;
+    this.compiler.cancelCurrentRun();
   }
 
   // Each viewer can be reading one revision while another is still on screen.
@@ -247,7 +230,6 @@ class LivePdfFallback {
     this.documentId++;
     this.rebuildingMissingPaper = false;
     this.editSessions.clear();
-    this.editEpoch++;
     this.latest = null;
     this.viewerPapers.clear();
     this.prunePapers();
@@ -360,21 +342,10 @@ class LivePdfFallback {
     }
   }
 
-  paperEditingState() {
-    return { editEpoch: this.editEpoch, editingPaper: this.editSessions.size > 0 };
-  }
-
-  notifyPaperEditing() {
-    this.editEpoch++;
-    if (this.latest) this.onPaperEditing({ workspaceRoot: this.latest.root, rootFile: this.latest.rootFile, ...this.paperEditingState() });
-  }
-
   releaseViewer(owner) {
     this.clicks.get(owner)?.abort();
     this.setViewerPapers(owner, null, null);
-    const size = this.editSessions.size;
     for (const [id, session] of this.editSessions) if (session.owner === owner) this.editSessions.delete(id);
-    if (size !== this.editSessions.size) this.notifyPaperEditing();
   }
 
   beginEditSession(paper, target, owner) {
@@ -384,14 +355,12 @@ class LivePdfFallback {
     this.editSessions.set(sessionId, { target: anchor, originalText, text: originalText,
       insertion, owner, root: paper.root, pdfPath: paper.pdfPath });
     while (this.editSessions.size > 4) this.editSessions.delete(this.editSessions.keys().next().value);
-    this.notifyPaperEditing();
     return { ok: true, sessionId, kind: target.kind, value: visibleValue ?? target.baseValue, box: target.box, wrap: target.wrap, alignment };
   }
 
   endPaperEdit(owner, sessionId) {
     if (this.editSessions.get(sessionId)?.owner !== owner) return;
     this.editSessions.delete(sessionId);
-    this.notifyPaperEditing();
   }
 
   editPaper(owner, { sessionId, value, finish, cancel }, send) {
@@ -439,7 +408,7 @@ class LivePdfFallback {
     const generation = ++this.generation;
     const current = () => this.generation === generation && this.workspace.getRootPath() === root;
     const started = Date.now();
-    const job = { id: payload.requestId, progressAt: started, timer: null };
+    const job = { id: payload.requestId };
     this.running = job;
     const attempt = this.inputs.begin(root, payload.rootFile);
     let sandbox, watched, editSourceSnapshot;
@@ -498,10 +467,7 @@ class LivePdfFallback {
       const recorder = path.join(cwd, filename.replace(/\.tex$/i, ".fls"));
       watched = { recorder, aliases, cwd, stageRoot: temp, rootPath: rootFile, buffers: files, bibliographyFiles: new Set(), complete: false };
       const run = (program, args) => {
-        job.progressAt = Date.now();
-        const result = this.compiler.runProcess(program, args, cwd, env);
-        this.compiler.activeProcess?.stdout?.on("data", () => { job.progressAt = Date.now(); });
-        return result;
+        return this.compiler.runProcess(program, args, cwd, env);
       };
       const priorBounds = this.imageBounds?.root === root && this.imageBounds.rootFile === rootFile ? this.imageBounds.files : null;
       const bounds = converter ? await prepareImageBounds({ root, temp, cwd, env, run, previous: priorBounds }) : null;
@@ -546,8 +512,6 @@ class LivePdfFallback {
           await tryMath(rootFile, { start: lastFormula.region.start, end: buffer.length - (priorSource.length - contentEnd) });
         }
       }
-      // Native TeX already stopped on the retained paper's current revision.
-      if (payload.recoverIncompleteMath === true) await tryMath(rootFile);
       for (let pass = 0; pass < 3;) {
         if (!current()) return { ok: false };
         const result = await run(tex, [
@@ -717,7 +681,7 @@ class LivePdfFallback {
       editSourceSnapshot = null;
       this.prunePapers();
       watched.complete = !manuscriptError;
-      return { ok: true, generation, ...source, ...this.paperEditingState(),
+      return { ok: true, generation, ...source,
         ...(emptyDocument && { emptyDocument: true }),
         ...(missingDocumentEnd && { missingDocumentEnd: true }),
         ...(unfinished && { pendingMathCloser: unfinished.closer,
@@ -737,7 +701,6 @@ class LivePdfFallback {
           await Promise.all([removeCompileDirectory(editSourceSnapshot?.directory), removeCompileDirectory(sandbox)]);
         }
       } finally {
-        clearTimeout(job.timer);
         this.running = null;
         this.compiler.isBuilding = false;
       }

@@ -130,36 +130,3 @@ test("disconnecting the preview owner invokes the engine shutdown handler", {
   assert.deepEqual(await exited, [0, null]);
   assert.ok(require("../package.json").build.asarUnpack.includes("electron/services/tdom-host-lifetime.cjs"));
 });
-
-test("snapshot returns the PDF for its status generation and handles a project switch during transfer", async t => {
-  const service = new TdomEngineService(options(async () => true));
-  service.isRunning = () => true;
-  service.state = "ready";
-  service.lastProjectRoot = "/project";
-  service.lastPath = "/project/main.tex";
-  const requested = [];
-  let switchProject = false;
-  const server = http.createServer((req, res) => {
-    requested.push(req.url);
-    if (req.url === "/status") {
-      res.end(JSON.stringify({ documentEpoch: 9, canonical: { id: 2 } }));
-      return;
-    }
-    if (switchProject) service.lastPath = "/project/another.tex";
-    res.end(Buffer.from("%PDF-1.7 generation 2"));
-  });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  service.port = server.address().port;
-
-  const pdf = await service.snapshot({ afterDocumentEpoch: 8, afterGeneration: 2 });
-  assert.deepEqual(requested, ["/status", "/canonical.pdf?c=2&documentEpoch=9"]);
-  assert.equal(pdf.generation, 2);
-  assert.equal(pdf.path, "main.pdf");
-  assert.equal(Buffer.from(pdf.data, "base64").toString(), "%PDF-1.7 generation 2");
-  requested.length = 0;
-  assert.equal((await service.snapshot({ afterDocumentEpoch: 9, afterGeneration: 2 })).unchanged, true);
-  assert.deepEqual(requested, ["/status"]);
-  switchProject = true;
-  assert.equal((await service.snapshot()).ok, false);
-});

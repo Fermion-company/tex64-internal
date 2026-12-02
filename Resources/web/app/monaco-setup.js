@@ -212,30 +212,19 @@ export const initMonacoSetup = (context, deps) => {
             let endedForPendingAction = false;
             trackComposition(editor, host, group, {
                 onStart: () => {
-                    var _a, _b;
+                    var _a;
                     endedForPendingAction = false;
                     // A suggestion clicked mid-composition would commit the text twice.
                     (_a = editorAny.trigger) === null || _a === void 0 ? void 0 : _a.call(editorAny, "tex64", "hideSuggestWidget", {});
-                    // The live preview keeps the text from before the composition.
-                    const model = editor.getModel();
-                    if (model && group.currentFilePath) {
-                        group.compositionBaseline = {
-                            model,
-                            text: group.isDirty ? model.getValue() : (_b = group.currentFileSavedContent) !== null && _b !== void 0 ? _b : model.getValue(),
-                            dirty: group.isDirty,
-                        };
-                    }
                 },
                 onEnd: () => {
                     var _a;
                     endedForPendingAction = Boolean(group.pendingCompositionAction);
-                    delete group.compositionBaseline;
                     deps.editorSession.handleCompositionEnd(group);
                     if (group.isDirty && !((_a = deps.collab) === null || _a === void 0 ? void 0 : _a.isBound(group.currentFilePath)))
                         deps.editorSession.scheduleAutoSave();
                 },
                 onCancel: () => {
-                    delete group.compositionBaseline;
                     deps.editorSession.handleCompositionEnd(group, { cancelled: true });
                 },
                 recover: (text) => {

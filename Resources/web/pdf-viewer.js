@@ -2700,20 +2700,9 @@ const initPdfViewer = () => {
       ? { code: "TDOM_TEX_ERROR", message: view.detail }
       : data?.status?.structuredBootError ?? (data?.status?.bibliographyError
         ? { code: "TDOM_TEX_ERROR", message: data.status.bibliographyError } : null);
+    // A TeX error (a formula still being typed) keeps the last paper on the
+    // live surface; the next edit that typesets continues from it.
     reportLiveRuntimeError(error);
-    const firstPaperMissing = isLivePending() && !state.doc && !retainedLiveFrame && !data?.status?.canonical?.id;
-    const emptied = data?.status?.canonical?.errorCode === "TDOM_PREVIEW_NO_PAGES";
-    // A resident page can still show the previous source when TeX stops in
-    // a newly opened formula. Let the shell try the current manuscript while
-    // keeping the painted page and any focused native field in place.
-    const stoppedManuscript = isLive() && !(document.hasFocus() && document.activeElement === liveFrame) &&
-      /Emergency stop\.|Missing \$ inserted|File ended while scanning|ended by \\end\{document\}/i.test(view?.detail || "");
-    if (view?.key === "liveError" && (firstPaperMissing || emptied || stoppedManuscript) && Number.isInteger(data.status?.srcRev) &&
-        data.status.canonical.errorRev === data.status.srcRev) {
-      bridge?.postMessage?.({ type: "live-empty-error", payload: {
-        generation: liveActivation.generation, url: liveActivation.url, srcRev: data.status.srcRev, retainedPaper: stoppedManuscript,
-      } });
-    }
     const search = data?.search;
     if (isFindOpen() && findQuery && search?.query === findQuery) {
       renderFindCount(Number(search.current) || 0, Number(search.total) || 0);

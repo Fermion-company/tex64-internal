@@ -136,7 +136,6 @@ export const createEditorSessionBufferOps = (
     group.isComposing = false;
     group.compositionText = "";
     group.composingFilePath = null;
-    delete group.compositionBaseline;
     handleCompositionEnd(group, { cancelled: true });
   };
 

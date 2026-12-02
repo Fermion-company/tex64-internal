@@ -100,7 +100,6 @@ export const createEditorSessionBufferOps = (runtime, coreOps, onDirtyChanged) =
         group.isComposing = false;
         group.compositionText = "";
         group.composingFilePath = null;
-        delete group.compositionBaseline;
         handleCompositionEnd(group, { cancelled: true });
     };
     // Callers waiting on an action queued below, answered instead when the
