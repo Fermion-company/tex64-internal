@@ -118,4 +118,5 @@ jobs:
             ${{ runner.temp }}/appx-check/*.log
             ${{ runner.temp }}/appx-check/*.exit
             ${{ runner.temp }}/appx-check/*.cmd
+            ${{ runner.temp }}/appx-check/tdom-work/*
           if-no-files-found: ignore

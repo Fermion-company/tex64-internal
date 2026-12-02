@@ -129,6 +129,16 @@ try {
   $plain = Join-Path $env:APPDATA 'TeX64\tdom-work'
   Write-Host "work directory in the package's LocalCache: $(Test-Path -LiteralPath $redirected) ($redirected)"
   Write-Host "work directory in plain %APPDATA%: $(Test-Path -LiteralPath $plain)"
+  # What the engine and TeX wrote there, kept with the run (the folder goes
+  # with the package).
+  if (Test-Path -LiteralPath $redirected) {
+    $kept = Join-Path $OutDir 'tdom-work'
+    New-Item -ItemType Directory -Force $kept | Out-Null
+    Get-ChildItem -LiteralPath $redirected -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Extension -in '.log', '.txt', '.json' -and $_.Length -lt 4MB } |
+      ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $kept -ErrorAction SilentlyContinue }
+    Write-Host "files in the work directory: $((Get-ChildItem -LiteralPath $redirected -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ')"
+  }
 
   # --- the app itself --------------------------------------------------------
   # Started the way Start does it. This only shows that the packaged app

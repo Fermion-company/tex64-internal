@@ -36,7 +36,20 @@ function packagedProcesses(names) {
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const getJson = async url => (await fetch(url)).json();
+// (a failed request says why: the cause undici keeps under "fetch failed",
+// and whether the engine process is still there)
+let engineAlive = () => null;
+const getJson = async url => {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await (await fetch(url)).json(); }
+    catch (error) {
+      const cause = error?.cause ? `${error.cause.code || ""} ${error.cause.message || error.cause}`.trim() : "no cause";
+      console.log(`request ${url} failed (attempt ${attempt}): ${error.message}: ${cause}; engine process running: ${engineAlive()}`);
+      if (attempt >= 3) throw new Error(`${url}: ${error.message}: ${cause}`);
+      await sleep(500);
+    }
+  }
+};
 
 async function main() {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tex64-live-check-"));
@@ -51,6 +64,7 @@ async function main() {
     console.log(`packaged run: executable ${process.execPath}`);
     console.log(`resources ${packagedResources}, user data ${userDataPath}`);
   }
+  engineAlive = () => service.isRunning();
   const failures = [];
   try {
     const env = service.buildSpawnEnv();
