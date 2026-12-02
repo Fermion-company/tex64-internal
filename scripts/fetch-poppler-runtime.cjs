@@ -75,9 +75,17 @@ function insidePrefix(prefix, file) {
   return real;
 }
 
+// electron-builder never packages these (its built-in exclusions): version
+// control and editor housekeeping, not part of a recipe's build scripts or
+// patches. Left out here as well, so that the runtime the marker describes
+// is the runtime the package carries (the win-64 libintl recipe has a
+// .gitattributes; afterPack rejected the Windows package over it).
+const PACKAGER_DROPS = /^(?:\.gitattributes|\.gitignore|\.git|\.hg|\.svn|CVS|RCS|SCCS|\.DS_Store|\.editorconfig|thumbs\.db|__pycache__|\.idea|\.vs|\.nyc_output|\.flowconfig|appveyor\.yml|\.travis\.yml|circle\.yml|npm-debug\.log|yarn\.lock|\.yarn-integrity|\.yarn-metadata\.json)$|^\._|\.(?:iml|o|hprof|orig|pyc|pyo|rbc|swp|csproj|sln|xproj)$/i;
+
 async function copyTree(source, target) {
   await fs.mkdir(target, { recursive: true });
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
+    if (PACKAGER_DROPS.test(entry.name)) continue;
     const from = path.join(source, entry.name), to = path.join(target, entry.name);
     if (entry.isDirectory()) await copyTree(from, to);
     else if (entry.isFile()) await fs.copyFile(from, to);
