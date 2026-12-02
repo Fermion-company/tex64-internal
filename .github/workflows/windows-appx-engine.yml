@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 75
     env:
       TDOM_ENGINE_REPOSITORY: https://github.com/Fermion-company/tdom-engine.git
-      TDOM_ENGINE_REF: ${{ inputs.engine_ref || 'claude/instant-preview' }}
+      TDOM_ENGINE_REF: ${{ inputs.engine_ref || 'main' }}
       TEX64_WINDOWS_STORE_IDENTITY_NAME: Fermion.TeX64
       TEX64_WINDOWS_STORE_APPLICATION_ID: TeX64
       TEX64_WINDOWS_STORE_PUBLISHER: CN=63398D06-F7C1-4EA7-A13B-D1CE9B1CE856
