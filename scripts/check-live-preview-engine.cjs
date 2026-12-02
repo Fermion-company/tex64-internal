@@ -74,6 +74,9 @@ async function main() {
     // The app pushes the document once, then sends each keystroke as the
     // editor's change range against that push (sync).
     const sync = 1;
+    if (packagedResources && (service.stderrTail || []).some(line => /\[tdom-shim\] compile:/.test(line))) {
+      failures.push("the engine built the clone library with a compiler: the packaged one did not load, and a user has no compiler");
+    }
     console.log(`first push: ${JSON.stringify(await service.push({ source, path: file, fresh: true, sync })).slice(0, 300)}`);
     const settleBy = Date.now() + 240_000;
     let status = await getJson(`${started.url}/status`);
@@ -106,7 +109,8 @@ async function main() {
       const listed = packagedProcesses(["lualatex", "luahbtex", "tex64"]);
       console.log(`processes Windows lists under a package (tasklist /apps): ${listed.length}`);
       for (const row of listed.slice(0, 12)) console.log(`  ${row}`);
-      if (!listed.some(row => /lualatex|luahbtex/i.test(row))) failures.push("the resident TeX processes are not listed as part of the package");
+      // (TeX Live's lualatex is not a file of the package: Windows runs it in
+      // the package's file redirection but does not list it here)
       const marker = path.join(userDataPath, "tdom-work", "packaged-check.txt");
       try { fs.writeFileSync(marker, String(process.pid)); console.log(`marker written through ${marker}`); }
       catch (error) { failures.push(`could not write into the engine's work directory: ${error.message}`); }

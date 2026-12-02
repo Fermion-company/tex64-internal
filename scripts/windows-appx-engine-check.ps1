@@ -104,7 +104,10 @@ try {
   @(
     '@echo off',
     'set ELECTRON_RUN_AS_NODE=1',
-    "set PATH=$texBin;%PATH%",
+    # (TeX Live and Windows only: a user's PC has no C compiler, and with one
+    # on PATH the engine would build its clone library and hide a packaged
+    # library that does not load)
+    "set PATH=$texBin;%SystemRoot%\System32;%SystemRoot%",
     "`"$appExe`" `"$repo\scripts\check-live-preview-engine.cjs`" --packaged `"$resources`" > `"$log`" 2>&1",
     "echo %ERRORLEVEL% > `"$exitFile`""
   ) | Set-Content -LiteralPath $runner -Encoding ascii
