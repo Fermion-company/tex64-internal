@@ -22,6 +22,7 @@ test("a checksum collision cannot move a paper edit into another source version"
   replace(0, 2, "ba");
   replace(0, 0, "前");
   const readsAfterEdits = reads;
+  assert.equal(readsAfterEdits, 1, "typing reads no whole text");
   const first = anchorFromLiveEditSnapshot(model, "ab TARGET", 3, 9);
   const second = anchorFromLiveEditSnapshot(model, "ba TARGET", 3, 9);
   for (const anchor of [first, second]) {
@@ -30,7 +31,7 @@ test("a checksum collision cannot move a paper edit into another source version"
   }
   // Same length and checksum as both saved versions, but never in the model.
   assert.equal(anchorFromLiveEditSnapshot(model, "a bTARGET", 3, 9), null);
-  assert.equal(reads, readsAfterEdits);
+  assert.equal(reads, readsAfterEdits + 1, "the queued changes are folded once, when the history is read");
   // A missed model event invalidates the old history and checksum baseline.
   text = "replacement";
   version++;

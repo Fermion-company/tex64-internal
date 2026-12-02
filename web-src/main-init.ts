@@ -185,7 +185,6 @@ export const initMain = () => {
         true
       );
     },
-    onEmptyLiveError: detail => codeLivePreview?.recoverEmptyPaper(detail),
     onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("primary", message),
     onLiveSourceRequest: (payload) => requestLiveSource(payload),
     onLiveEditRequest: (payload) => requestLiveEdit(payload),
@@ -218,7 +217,6 @@ export const initMain = () => {
         true
       );
     },
-    onEmptyLiveError: detail => codeLivePreview?.recoverEmptyPaper(detail),
     onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("secondary", message),
     onLiveSourceRequest: (payload) => requestLiveSource(payload),
     onLiveEditRequest: (payload) => requestLiveEdit(payload),
@@ -825,6 +823,7 @@ export const initMain = () => {
     },
   });
   codeLivePreview = initCodeLivePreview({
+    getMonacoApi: appActions.getMonacoApi,
     getCompileEngine: () => getBuildProfiles().find(p => p.id === getBuildProfileId())?.engine ||
       localStorage.getItem("tex64.compileEngine") || "lualatex",
     getActiveGroup: editorSession.getActiveGroup,
@@ -1437,7 +1436,6 @@ export const initMain = () => {
   };
 
   initBridgeHandlers({
-    onEmptyLiveError: detail => codeLivePreview?.recoverEmptyPaper(detail),
     onPdfWindowIssue: message => issuesProxy.setLiveRuntimeError("pdf-window", message),
     onBlockHistorySaveError: (invalid) => {
       const message = invalid

@@ -66,7 +66,7 @@ for (const [arch, id] of [["arm64", 3], ["x64", 1]]) {
     const config = require("../package.json");
     assert.ok(config.build.asarUnpack.includes("Resources/tdom-engine/**"));
     assert.ok(config.build.mac.files.includes("Resources/**"));
-    assert.equal(config.build.afterPack, "scripts/verify-tdom-shim.cjs");
+    assert.equal(config.build.afterPack, "scripts/after-pack.cjs");
     assert.match(config.scripts["dist:prep"], /prepare-tdom-shim/);
     fs.writeFileSync(helper + ".sha256", "stale");
     assert.throws(() => verifyPackagedShim({ appOutDir: root, electronPlatformName: "darwin", arch: id }), /Stale packaged SyncTeX/);
@@ -89,9 +89,51 @@ test("missing build API and failed native build abort packaging", async t => {
   await assert.rejects(prepareTdomShim({ engineDir: broken, platform: "darwin" }), /cc failed/);
 });
 
-test("Windows and Linux packaging retain runtime compilation", async () => {
-  for (const platform of ["win32", "linux"]) {
-    assert.equal(await prepareTdomShim({ engineDir: "/missing", platform }), null);
-    verifyPackagedShim({ appOutDir: "/missing", electronPlatformName: platform, arch: 1 });
-  }
+test("Linux packaging retains runtime compilation", async () => {
+  assert.equal(await prepareTdomShim({ engineDir: "/missing", platform: "linux" }), null);
+  verifyPackagedShim({ appOutDir: "/missing", electronPlatformName: "linux", arch: 1 });
+});
+
+test("Windows packages an x64 clone library that needs only system DLLs", async t => {
+  const { root, sourceDir } = fixture(t);
+  const checkpoint = path.join(sourceDir, "engine/checkpoint");
+  fs.writeFileSync(path.join(checkpoint, "tdomfork-win.c"), "windows source fixture");
+  // A minimal PE32+ image: one section holding an import table of `names`.
+  const image = (machine, names) => {
+    const b = Buffer.alloc(0x600);
+    b.writeUInt32LE(0x80, 0x3c); b.writeUInt32LE(0x4550, 0x80);
+    b.writeUInt16LE(machine, 0x84); b.writeUInt16LE(1, 0x86); b.writeUInt16LE(240, 0x94);
+    b.writeUInt16LE(0x20b, 0x98); b.writeUInt32LE(0x1000, 0x98 + 112 + 8);
+    const section = 0x98 + 240;
+    b.writeUInt32LE(0x400, section + 8); b.writeUInt32LE(0x1000, section + 12);
+    b.writeUInt32LE(0x400, section + 16); b.writeUInt32LE(0x200, section + 20);
+    let text = 0x200 + 20 * (names.length + 1);
+    names.forEach((name, i) => {
+      b.writeUInt32LE(0x1000 + text - 0x200, 0x200 + i * 20 + 12);
+      text += b.write(name + "\0", text, "latin1");
+    });
+    return b;
+  };
+  fs.writeFileSync(path.join(checkpoint, "forkshim.js"), `
+    import fs from 'node:fs'; import path from 'node:path'; import {createHash} from 'node:crypto';
+    export async function buildPrebuiltShim({ sourceDir, arch, platform }) {
+      const out = path.join(sourceDir, 'prebuilt', 'tdomfork-' + platform + '-' + arch + '.so');
+      fs.mkdirSync(path.dirname(out), {recursive:true});
+      fs.writeFileSync(out, Buffer.from(${JSON.stringify(image(0x8664, ["KERNEL32.dll", "api-ms-win-crt-stdio-l1-1-0.dll"]).toString("base64"))}, 'base64'));
+      fs.writeFileSync(out+'.sha256',createHash('sha256').update(fs.readFileSync(path.join(sourceDir,'tdomfork-win.c'))).digest('hex')+'\\n');
+      return out;
+    }
+  `);
+  const destinationDir = path.join(root, "resources/app.asar.unpacked/Resources/tdom-engine");
+  fs.cpSync(sourceDir, destinationDir, { recursive: true });
+  const so = await prepareTdomShim({ engineDir: destinationDir, platform: "win32", arch: "x64" });
+  assert.equal(path.basename(so), "tdomfork-win32-x64.so");
+  verifyPackagedShim({ appOutDir: root, electronPlatformName: "win32", arch: 1 });
+  await assert.rejects(prepareTdomShim({ engineDir: destinationDir, platform: "win32", arch: "arm64" }), /Unsupported/);
+  fs.writeFileSync(so, image(0x8664, ["KERNEL32.dll", "libwinpthread-1.dll"]));
+  assert.throws(() => verifyPackagedShim.verifyWindowsShim({ appOutDir: root, arch: 1 }), /libwinpthread/);
+  fs.writeFileSync(so, image(0xaa64, ["KERNEL32.dll"]));
+  assert.throws(() => verifyPackagedShim.verifyWindowsShim({ appOutDir: root, arch: 1 }), /Wrong architecture/);
+  fs.writeFileSync(so + ".sha256", "stale");
+  assert.throws(() => verifyPackagedShim.verifyWindowsShim({ appOutDir: root, arch: 1 }), /Stale/);
 });

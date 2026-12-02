@@ -200,7 +200,12 @@ const windowedService = (dir, { pages = 250, plan }) => {
   const opened = [];
   const edits = [];
   service.start = async () => { Object.assign(service, { state: "ready", proc: { exitCode: null, killed: false, kill() {} }, port: 1 }); };
-  service.openAfterBuildLease = async (snapshot) => { opened.push(snapshot); return { fulfilled: false, srcRev: opened.length }; };
+  service.openAfterBuildLease = async (snapshot) => {
+    opened.push(snapshot);
+    service.stream = { id: "stream", seq: 0 };
+    return { fulfilled: false, srcRev: opened.length };
+  };
+  service.dispatchStream = async (fields) => { edits.push(fields); return { ok: true, srcRev: opened.length + edits.length }; };
   service.loadPersistedCanonicalBuild = async () => { throw new Error("a windowed document takes no Build"); };
   return { service, asked, opened, edits };
 };
@@ -290,7 +295,12 @@ test("the engine is told of the outer sheets once, and again when the chapter ch
       outer: { pdfPath: path.join(dir, "book.pdf"), pages: 250, before, afterFrom: before + 90 },
     }) });
     service.start = async () => { Object.assign(service, { state: "ready", proc: { exitCode: null, killed: false, kill() {} }, port: server.address().port }); };
-    service.openAfterBuildLease = async (snapshot) => { opened.push(snapshot); service.rememberOpenedSnapshot(snapshot, 1); return { fulfilled: true, srcRev: 1 }; };
+    service.openAfterBuildLease = async (snapshot) => {
+      opened.push(snapshot);
+      service.rememberOpenedSnapshot(snapshot, 1);
+      service.stream = { id: "stream", seq: 0 };
+      return { fulfilled: true, srcRev: 1 };
+    };
     const push = (extra = {}) => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two.tex", buffers: [], ...extra });
     await push({ fresh: true });
     assert.deepEqual(posts, [["/outer", { pdfPath: path.join(dir, "book.pdf"), pages: 250, before: 90, afterFrom: 180 }]]);
@@ -306,22 +316,24 @@ test("the engine is told of the outer sheets once, and again when the chapter ch
   }
 });
 
-test("child typing and save keep the root session after one edit resync", async (t) => {
+test("child typing and save keep the root session after one failed edit stream", async (t) => {
   const dir = project();
   const posts = [];
   let failEdit = false;
+  let streams = 0;
   const server = require("node:http").createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     posts.push([req.url, JSON.parse(body)]);
     res.writeHead(req.url === "/edit" && failEdit ? 409 : 200, { "Content-Type": "application/json" });
     failEdit = false;
-    res.end(JSON.stringify({ srcRev: posts.length }));
+    res.end(JSON.stringify(req.url === "/open" ? { srcRev: posts.length, editStream: `s${++streams}` } : { minSrcRev: posts.length }));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 
   const service = new TdomEngineService({ pageWatchIntervalMs: 0 });
   Object.assign(service, { state: "ready", port: server.address().port, proc: { exitCode: null, killed: false, kill() {} } });
+  service.editAgent = new (require("node:http").Agent)({ keepAlive: false, maxSockets: 1 });
   service.checkPageLimit = async () => ({ limited: false });
   service.loadPersistedCanonicalBuild = async () => null;
   t.after(async () => {
@@ -336,26 +348,25 @@ test("child typing and save keep the root session after one edit resync", async 
   await push([]);
   failEdit = true;
   await push([{ path: "tex/two.tex", text: "First child edit.\n" }]);
+  // a stream the engine does not answer leaves its text unknown: the document opens again
   assert.deepEqual(posts.map(([endpoint]) => endpoint), ["/open", "/edit", "/open"]);
   assert.equal(posts[2][1].text, rootText);
+  assert.deepEqual(posts[2][1].overlays, [{ filePath: child, text: "First child edit.\n" }]);
 
   const text = "Second child edit.\n";
   await push([{ path: "tex/two.tex", text }]);
-  assert.deepEqual(posts.at(-1), ["/edit", {
-    start: 0, end: 0, text: "", slim: true, overlays: [{ filePath: child, text }],
-  }]);
+  assert.deepEqual(posts.at(-1), ["/edit", { stream: "s2", seq: 1, resync: true, replaceOverlays: true,
+    edits: [{ full: rootText }, { file: child, full: text }] }]);
   fs.writeFileSync(child, text);
   await push([]);
-  assert.deepEqual(posts.at(-1)[1].removeOverlays, [child]);
+  assert.deepEqual(posts.at(-1)[1].edits, [{ full: rootText }], "a saved child is read from disk again");
 
   const start = rootText.indexOf("\n");
-  const insertion = " % edited";
-  await push([{ path: "book.tex", text: rootText.slice(0, start) + insertion + rootText.slice(start) }]);
-  assert.deepEqual(posts.at(-1), ["/edit", { start, end: start, text: insertion, slim: true }]);
+  const edited = rootText.slice(0, start) + " % edited" + rootText.slice(start);
+  await push([{ path: "book.tex", text: edited }]);
+  assert.deepEqual(posts.at(-1)[1].edits, [{ full: edited }]);
   await push([]);
-  assert.deepEqual(posts.at(-1), ["/edit", {
-    start, end: start + insertion.length, text: "", slim: true,
-  }], "discarding a dirty root restores the disk source without reopening");
+  assert.deepEqual(posts.at(-1)[1].edits, [{ full: rootText }], "discarding a dirty root restores the disk source without reopening");
   assert.equal(posts.filter(([endpoint]) => endpoint === "/open").length, 2);
 });
 

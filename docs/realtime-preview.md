@@ -8,13 +8,15 @@ Code の設定トグルで有効化する、書きながら組版されるプレ
 
 PDFがまだない原稿では、初回の手動ビルドを待たずに通常のPDFビューアへ紙面を表示します。常駐エンジンは原稿を開いた時点で最初のPDFの組版を始めます。ソースの入力が続いていても、開いている原稿の最初の紙面ができた時点で表示します。二段組でも入力を続けながら次の組版結果を確認できます。タブ設定では空いている右ペインを使い、別ウィンドウ設定ではソース入力のフォーカスを保ってウィンドウを開きます。プレビューを閉じた後は同じ原稿への入力で開き直しません。プロジェクトにPDFファイルができるのは通常のBuildを実行したときです。
 
-日本語の変換中にプレビューを開くと、変換を始める前に確定していた本文が表示されます。未保存の編集も紙面に残り、変換中の語句は確定後に反映されます。
+日本語の変換中も、エディタに入っている文字を変換中の語句ごと紙面に反映します。未保存の編集も紙面に残ります。
 
 保存済みPDFがある場合も、初回は空いている右ペインか別ウィンドウに紙面を開きます。ソース入力中のフォーカスを保ちます。200ページを超える文書では編集中の章を優先します。章に分割できない原稿は常駐エンジンを停止し、LuaLaTeXでプレビュー用PDFを更新します。
 
 同じプロジェクトで別の原稿を開くと、自動で開いたPDFタブや別ウィンドウもその原稿に切り替わります。紙面をクリックしたときや共通のスタイル・章を編集するときは、表示中の原稿を更新します。章に `% !TEX root` がある場合は指定先に従います。自分で開いた参考PDFはそのまま表示します。編集中にビルド済みのPDFを削除しても、ソースが残っていれば同じ紙面で入力の反映が続きます。
 
 編集中に常駐エンジンが終了した場合は自動で再起動します。未ビルドの原稿でも直前の紙面を表示し続けます。再起動後はその間の入力も含めて紙面を更新します。同じ原稿では読んでいたページと紙面上の位置を復元します。LuaLaTeXのプレビューに切り替わる場合も拡大率を引き継ぎます。切り替え中に別のページを選ぶとそちらを表示します。
+
+書きかけの数式などで組版がエラーになっても、ライブ表示は直前の紙面を保ちます。エラーは問題一覧に表示し、原稿を直した時点の入力から紙面への反映を続けます。AIモードへの切り替えや履歴の復元では常駐エンジンを止めません。Codeに戻ると、エンジンが開いている原稿に変わった部分だけを反映します。
 
 原稿から読み込む章や図はエディタで開いていなくても変更が紙面へ反映されます。章を削除して組版に失敗したときは直前の紙面を保ちます。その章を戻すと追加入力なしで組版を再開します。常駐エンジンは図の差し替え通知を受けたときに内容を照合するため、サイズと更新日時が同じ図も区別できます。
 
@@ -28,13 +30,13 @@ PDFがまだない原稿では、初回の手動ビルドを待たずに通常�
 
 XeLaTeX・pdfLaTeX・upLaTeXの原稿は選択したエンジンでプレビュー用PDFを組みます。upLaTeXではDVIをdvipdfmxでPDFに変換します。標準のdvipdfmxドライバーで画像の寸法が必要なときはアプリがextractbbで取得します。必要な実行ファイルが見つからない場合は問題一覧に名前が表示されます。インストールが済むと原稿を開いたままプレビューを再開します。
 
-LuaLaTeXを選んだ場合も、WindowsやPopplerが見つからない環境では入力の合間にPDFを組みます。TDOMエンジンが起動できない場合もこの方法に切り替えます。入力が続いていても、同じ原稿の組版が終わるたびに紙面が更新されます。別の原稿に切り替えた後や手動のBuildを始めた後は、それ以前の組版結果を破棄します。既存のPDFタブと別ウィンドウで確認できます。組版が終わった後に対象のPDFタブを開いても最新のプレビューを表示します。プレビューの組版に失敗した場合は直前の表示を残します。Buildで保存したPDFは通常どおり利用できます。
+LuaLaTeXの原稿はmacOS・Windows・Linuxのどれでも常駐エンジンで組みます。常駐エンジンが使うPoppler（`pdftocairo`・`pdftotext`・`pdfinfo`）はmacOS版とWindows版のアプリに同梱しているため、利用者が用意するのはTeX Liveの`lualatex`だけです（[poppler-runtime.md](poppler-runtime.md)）。入力の合間にPDFを組む方法はpdfLaTeX・XeLaTeX・upLaTeXの原稿と、Liveで扱う長さを超えた原稿に使います。入力が続いていても、同じ原稿の組版が終わるたびに紙面が更新されます。別の原稿に切り替えた後や手動のBuildを始めた後は、それ以前の組版結果を破棄します。既存のPDFタブと別ウィンドウで確認できます。組版が終わった後に対象のPDFタブを開いても最新のプレビューを表示します。プレビューの組版に失敗した場合は直前の表示を残します。Buildで保存したPDFは通常どおり利用できます。
 
 プロジェクト内の `.tex` ファイルと同じフォルダ構成を一時フォルダに用意します。章を `\include{chapters/part}` で読み込むと、選択したエンジンは一時フォルダの `chapters` に補助ファイルを書き込みます。
 
 プレビューは一時フォルダで組み、未保存のソースも取り込みます。章番号・ページ参照・目次は入力に合わせて更新します。同じ原稿を同じエンジンで組むときは直近の補助ファイルを再利用し、参照情報が変わった場合は最大3回まで組版します。引用や文献データが変わるとBibTeX・upBibTeX・Biberで文献一覧を更新します。本文だけの編集では生成済みの文献一覧を使います。Biberを使う新規原稿では先に本文を表示します。PDFを書き出すときはBuildを使います。プレビューをオフにすると直近のBuildのPDFが表示されます。
 
-プレビュー用PDFの組版には通常のBuildと同じ1回30分の上限を使います。組版中に原稿が変わり、古い入力を処理するTeXエンジンから30秒間出力がない場合は、その処理を終了して最新の原稿に切り替えます。原稿のエラーは問題一覧に表示し、修正後に組版します。
+プレビュー用PDFの組版には通常のBuildと同じ1回30分の上限を使います。組版中に原稿が変わると、古い入力を処理しているTeXエンジンをすぐに終了し、最新の原稿で組み直します。組版が走っていないときは入力を待たずに組版を始めます。原稿のエラーは問題一覧に表示し、修正後に組版します。
 
 16 MiBを超えるプレビュー用PDFは一時ファイルからビューアに読み込みます。各ビューアが次の紙面に切り替わるまで表示中のPDFとSyncTeXを保持します。一時ファイルが読み込めなければ再試行します。ファイルが消失した場合は原稿から再生成します。ビューアで使い終わった一時ファイルは削除します。
 
@@ -50,17 +52,25 @@ LuaLaTeXを選んだ場合も、WindowsやPopplerが見つからない環境で�
 
 | 層 | ファイル | 役割 |
 | --- | --- | --- |
-| main | `electron/services/tdom-engine.cjs` | エンジン解決・spawn（`ELECTRON_RUN_AS_NODE` で `server.js`）・`/open`・`/edit` proxy・`/canonical.pdf` snapshot |
-| main | `electron/handlers/tdom-engine.cjs` | IPC `tex64:tdom:{start,status,stop,push,focus,snapshot,compile-pdf,show-window-pdf}` |
+| main | `electron/services/tdom-engine.cjs` | エンジン解決・spawn（`ELECTRON_RUN_AS_NODE` で `server.js`）・`/open`・編集ストリーム（`/edit`）への送信順の管理 |
+| main | `electron/services/poppler-runtime.cjs` | 同梱 Poppler の解決（`Resources/poppler/<platform>-<arch>`）。`buildSpawnEnv()` が `bin` を PATH の先頭に置き、`FONTCONFIG_FILE`・`FONTCONFIG_PATH` を同梱の `fonts.conf` に向ける。見つかれば `missingEngineTools()` は `lualatex` だけを PATH で探す |
+| main | `electron/handlers/tdom-engine.cjs` | IPC `tex64:tdom:{start,stop,push,edit,focus,compile-pdf,supersede-pdf,show-window-pdf}`。エンジン終了の通知 `preview:engineExited` |
 | preload | `electron/preload.cjs` | `window.tex64Tdom` |
-| renderer | `web-src/app/code-live-preview.ts` | 設定購読・エディタ束縛（編集を起こしたタスクの直後に送る。同じタスク内の編集は 1 回にまとめる。IME 中は送らない）・既存 PDF ビューアと通常の PDF 別ウィンドウへのライブ URL 配信 |
+| renderer | `web-src/app/code-live-preview.ts` | 設定購読・全 Monaco モデルの変更イベントを範囲のまま送る（編集を起こしたタスクの直後。同じタスク内の編集は 1 回にまとめる。IME 変換中の変更も同じ）・既存 PDF ビューアと通常の PDF 別ウィンドウへのライブ URL 配信 |
 | renderer | `Resources/web/pdf-viewer.js` | 通常 PDF の last-good を保持しつつページ面を TDOM iframe に切替、ツールバー操作と直接編集イベントを中継。エンジンの `action: 'place'`（選択または右クリックの場所・文・ソース行）を受けて「Axiom に聞く」を浮かせ、`ask-axiom`（`source` 付き）をホストへ送る |
 | renderer | `web-src/app/viewer.ts` | PDF iframe と Code 側のソース移動・直接編集を接続 |
-| renderer | `web-src/app/editor-session/init.ts`・`live-edit-history.ts` | 表示時の原文範囲を Monaco の実変更履歴で追従し、直接編集を単一 Undo セッションとして適用 |
+| renderer | `web-src/app/editor-session/init.ts`・`live-edit-history.ts` | 表示時の原文範囲を Monaco の実変更履歴で追従し、直接編集を単一 Undo セッションとして適用。変更イベントは記録だけして、全文の再構成はエディタが 1 秒止まったときか履歴を読むときに行う |
 
 紙面の文字を選ぶか右クリックすると、エンジン（`web/app.js`、embedded のときだけ）が `srcOf` → `/dom` の `block.source`、無ければ `/synctex` でソース行を引き、`action: 'place'`（`kind: selection | point | clear`、`pageNumber`、`text`、`rect`、`file` / `line` / `column`）を親へ postMessage する。選択が消えるかスクロールすると `clear`。この変更は tdom-engine 側（`web/app.js`）にあり、配布前に `npm run tdom:sync` で同梱コピーへ反映する。
 
-エディタ全文を main に送り、main 側が前回ソースとの共通 prefix/suffix を削った**最小レンジ編集**にして `POST /edit` する。ファイル切替時は `POST /open` で開き直す。編集が食い違ったら `/open` で再同期。
+打鍵は Monaco の変更イベントの `rangeOffset`・`rangeLength`・`text` のまま送る（`tex64:tdom:edit`）。renderer も main も全文を作らず、比べない。main は相対パスをルート原稿か子ファイル（overlay）に振り分け、エンジンの編集ストリームへ `POST /edit` する。
+
+- 文書を開くとき、文書が切り替わったとき、ディスクの変更を取り込むとき、エンジンが再同期を求めたときだけ、renderer はルートと未保存バッファの全文を送る（`tex64:tdom:push`、`sync` 番号付き）。main はエンジンが文書を開いていなければ `POST /open` し、開いていれば同じストリームへ全文を送ってエンジンに差分だけを取らせる。
+- 打鍵は直前の push の `sync` 番号を持つ。main は push の処理中に届いた打鍵をその後ろに並べ、それより古い番号の打鍵は捨てる（その内容は push の全文に入っている）。
+- push の後、各ファイルの最初の変更は全文で送る。クリーンなルートや章はディスクから読まれていて、エディタの本文と改行コードや BOM が違うことがあるため。
+- ストリームへの要求は 1 本ずつ順に送る（`http.Agent` の `maxSockets: 1`）。エンジンは組版を待たずに受理を返すので、待つのはローカルの往復 1 回だけ。エンジンは組版中に届いた編集を 1 つにまとめ、順番が来たときの最新の本文で組む。
+- エンジンがストリームを失った（別の `/open`、再起動、順序の欠落）ときだけ 409 が返り、main は文書を `/open` で開き直す。要求の中身を拒否した場合（範囲外、全文の届いていない子ファイル）はストリームを残し、renderer の全文 push で揃え直す。
+- 窓（200ページ超の章ごとの表示）では、表示中の章の編集だけを範囲で送る。ルートの編集は窓の計画を作り直すため全文 push になる。
 
 直接編集の `sourceText`・`sourceRev`・範囲は、編集開始時に表示していた該当ファイルの原文へ固定する。ホストは Monaco モデル取得時から変更イベントの `rangeOffset`・`rangeLength`・`text` を保持し、対象より前の変更分だけ範囲を移動する。対象内の変更、原文の不一致、履歴切れ、原文のない旧送信形式は拒否する。原文と完全一致する最新のモデル状態から追跡するため、Undo で本文が戻った後も同じ範囲を再編集できる。継続中の編集は直前のモデル状態と範囲を更新して追従し、同じ数式の文字列検索で別の出現箇所へ移さない。履歴はモデルごとの弱参照で管理し、全文1個と最大4096イベント・差分約8MBを保持し、モデル破棄時に解放する。 同じMonaco版の照合には保持済みの本文を使う。過去の版を検索するためのチェックサムは変更範囲だけで更新し、編集位置を復元する前に本文が完全に一致することを確認する。
 
@@ -114,7 +124,7 @@ LuaLaTeXの通常Buildが成功した場合は、staging中のPDF・SyncTeX・FL
 
 canonical anchorが複数のソース行を照会するときは、同じ世代のSyncTeXをvendored MIT parserで一度だけ解析するbounded helperを使う。全行のJSON group、record数、有限座標、世代とlogical/recorded path対応が完全な場合だけ既存の座標変換へ渡す。compiler/zlibがない、process失敗、期限超過、JSON欠損、変換不能のいずれでも既存の`SyncTeX` CLIへ戻り、paint証明やpublish条件は変えない。
 
-ビルド後の最初のソース変更は `/edit` として送り、エンジンがそれを受理した時点で所有権をライブへ戻す。受理した source revision を期待値としてviewerへ配布する。静的PDFの表示中心の紙面位置を token 付きの `goto-sync` でiframeへ渡し、iframeがその token を返し（位置の確認）、期待値以上の revision を適用して完成した紙面（`ready`、または `presentationPending` が false）を持つまで静的PDFを上に残す。認証済みの局所描画は canonical の確認まで `presentationPending` のままなので、完成の判定にはどちらも使う。確認できない間は再送を続け、静的PDFを外さない。静的PDFをスクロールした場合は新しい位置を渡し直す。iframeを作り直さず、ほかの領域はcanonicalが追いつくまで直前の正しい紙面を使う。token を返さない旧エンジンでは報告された先頭ページで位置を判定する。新しいiframeを作る場合も静的PDFの表示位置から始める。ビルド中の編集を含め、その時点のエディタ本文は変更しない。通常ビルドのプロセス上限は30分で、時間切れは取消とは区別してエラー通知し、直前の正常なPDFを保持する。
+ビルド後の最初のソース変更は `/edit` として送り、エンジンがそれを受理した時点で所有権をライブへ戻す。受理の応答にある、その編集を含みうる最初の source revision（下限）を期待値としてviewerへ配布する。静的PDFの表示中心の紙面位置を token 付きの `goto-sync` でiframeへ渡し、iframeがその token を返し（位置の確認）、期待値以上の revision を適用して完成した紙面（`ready`、または `presentationPending` が false）を持つまで静的PDFを上に残す。認証済みの局所描画は canonical の確認まで `presentationPending` のままなので、完成の判定にはどちらも使う。確認できない間は再送を続け、静的PDFを外さない。静的PDFをスクロールした場合は新しい位置を渡し直す。iframeを作り直さず、ほかの領域はcanonicalが追いつくまで直前の正しい紙面を使う。token を返さない旧エンジンでは報告された先頭ページで位置を判定する。新しいiframeを作る場合も静的PDFの表示位置から始める。ビルド中の編集を含め、その時点のエディタ本文は変更しない。通常ビルドのプロセス上限は30分で、時間切れは取消とは区別してエラー通知し、直前の正常なPDFを保持する。
 
 ビルド開始後にエディタ・外部同期によるソース変更があった場合や未保存ソースが残る場合は、保存済みPDFが旧版であることをProblemsへ通知し、追加の打鍵を待たずに最新ソースのライブ表示を再開する。成功通知より後着した旧編集応答は採用しない。
 
@@ -137,7 +147,9 @@ TDOM の `closure-deferred` は resident の紙面を保持しつつ最新ソー
 
 ## 実行時の前提と保護
 
-- 必須バイナリ: `lualatex`（managed TeX / システム texbin を PATH に前置）、poppler の `pdftocairo` / `pdftotext` / `pdfinfo`、fork shim 初回ビルド用の `cc`（PATH に `/opt/homebrew/bin` `/usr/local/bin` を追加して spawn）。Popplerや常駐エンジンを利用できないときはLuaLaTeXでプレビュー用PDFを組む。LuaLaTeX自体がない場合はインストールを案内する。
+- 必須バイナリ: `lualatex`（managed TeX / システム texbin を PATH に前置）、poppler の `pdftocairo` / `pdftotext` / `pdfinfo`（macOS・Windows は同梱。Linux は PATH から探す）、常駐 LuaLaTeX の複製に使うライブラリ。複製用ライブラリは macOS（`tdomfork-darwin-<arch>.so`）と Windows（tdom-engine の `engine/checkpoint/tdomfork-win.c` を配布ビルドで `prebuilt/tdomfork-win32-x64.so` にしたもの）では配布ビルドで作って同梱し、Linux では初回起動時に `cc` でビルドする（PATH に `/opt/homebrew/bin` `/usr/local/bin` を追加して spawn）。どの OS でも LuaLaTeX 原稿は常駐エンジンだけを使う。`lualatex` やPopplerが見つからないときは問題一覧に名前を出し、インストール後に起動し直す。起動の一時的な失敗は間隔を広げながら試し直す。
+- afterPack（`scripts/after-pack.cjs`）は、複製用ライブラリ（`scripts/verify-tdom-shim.cjs`）と Poppler（`scripts/verify-poppler-runtime.cjs`）がパッケージに無ければ macOS と Windows の配布ビルドを失敗させる。
+- `.github/workflows/windows-live-preview.yml` は Windows のランナーでエンジンの同梱、複製用ライブラリのビルド、Poppler の組み立て、パッケージ配置の検査を行い、`scripts/check-live-preview-engine.cjs` で `TdomEngineService` からエンジンを起動して打鍵する（Electron の代わりに Node で動かす。打鍵はアプリと同じく変更範囲で送る）。
 - `TDOM_MAX_CHECKPOINTS=8`（checkpoint 1 個 ≒ 常駐 lualatex fork 1 個 ≒ 100–300MB。エンジン既定の 64 は踏まない）。
 - `TDOM_WORKDIR` は userData 配下の絶対パス（tdom-engine 側に絶対パス対応済み）。
 - 数式の直接編集に使う MathLive / WYSIWYG 資産だけを `app.asar.unpacked` に展開し、`TDOM_HOST_WEB_ROOT` で外部 TDOM プロセスへ渡す。renderer 全体は公開しない。
@@ -150,7 +162,9 @@ TDOM の `closure-deferred` は resident の紙面を保持しつつ最新ソー
 - TDOM の canonical が未着地のあいだは直前の通常 PDF / last-good PDF を保持する。
 - Code の PDF タブはルート `.tex` と同階層の `.pdf` 名で開く。特殊な outDir を使う通常ビルドでは、先にその出力 PDF を開いておくと同じタブが更新される。
 - 直接編集の文字座標抽出は横書きが対象。縦書き・Type3・回転した個別文字は水平カーソルへ変換しない。合字内部の文字境界は実 glyph の送りを分割する。
-- TDOM の増分組版には POSIX の `fork` と Poppler が必要。WindowsやPopplerがない環境では選択したエンジンで組んだPDFを表示する。
+- TDOM の増分組版には Poppler が必要。常駐 LuaLaTeX の状態は macOS と Linux では `fork`、Windows では ntdll のプロセス複製（`RtlCloneUserProcess`）で保存する。
+- Windows の複製先のプロセスは別のプログラムを起動できない。shell escape で外部コマンドを呼ぶブロック（minted、EPS の自動変換など）は常駐側で組めない。
+- Windows は複製のたびに常駐 LuaLaTeX の専有メモリ全体をコミットに計上する。エンジンは checkpoint の本数をこの計上量で抑える。
 
 ## 実行上の注意
 

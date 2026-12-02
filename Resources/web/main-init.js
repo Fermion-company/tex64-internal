@@ -150,7 +150,6 @@ export const initMain = () => {
                     fallbackGeneration: payload.fallbackGeneration,
                 }, true);
             },
-            onEmptyLiveError: detail => codeLivePreview === null || codeLivePreview === void 0 ? void 0 : codeLivePreview.recoverEmptyPaper(detail),
             onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("primary", message),
             onLiveSourceRequest: (payload) => requestLiveSource(payload),
             onLiveEditRequest: (payload) => requestLiveEdit(payload),
@@ -180,7 +179,6 @@ export const initMain = () => {
                     fallbackGeneration: payload.fallbackGeneration,
                 }, true);
             },
-            onEmptyLiveError: detail => codeLivePreview === null || codeLivePreview === void 0 ? void 0 : codeLivePreview.recoverEmptyPaper(detail),
             onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("secondary", message),
             onLiveSourceRequest: (payload) => requestLiveSource(payload),
             onLiveEditRequest: (payload) => requestLiveEdit(payload),
@@ -741,6 +739,7 @@ export const initMain = () => {
             },
         });
         codeLivePreview = initCodeLivePreview({
+            getMonacoApi: appActions.getMonacoApi,
             getCompileEngine: () => {
                 var _a;
                 return ((_a = getBuildProfiles().find(p => p.id === getBuildProfileId())) === null || _a === void 0 ? void 0 : _a.engine) ||
@@ -1338,7 +1337,6 @@ export const initMain = () => {
             });
         };
         initBridgeHandlers({
-            onEmptyLiveError: detail => codeLivePreview === null || codeLivePreview === void 0 ? void 0 : codeLivePreview.recoverEmptyPaper(detail),
             onPdfWindowIssue: message => issuesProxy.setLiveRuntimeError("pdf-window", message),
             onBlockHistorySaveError: (invalid) => {
                 const message = invalid

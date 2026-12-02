@@ -59,7 +59,6 @@ const isAiModeAgentPayload = (payload: unknown): boolean => {
 
 type BridgeHandlersDeps = {
   onBlockHistorySaveError?: (invalid: boolean) => void;
-  onEmptyLiveError?: (detail: unknown) => void;
   onPdfWindowIssue?: (message: string | null) => void;
   bridgeWindow: BridgeWindow;
   postToNative: (
@@ -609,9 +608,6 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
             source?: { file: string; line: number; column: number } | null;
           },
         );
-        break;
-      case "pdf:emptyLiveError":
-        deps.onEmptyLiveError?.(message.payload);
         break;
       case "pdf:liveIssue":
         deps.onPdfWindowIssue?.(typeof message.payload === "string" ? message.payload : null);

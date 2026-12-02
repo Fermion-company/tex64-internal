@@ -382,44 +382,38 @@ export type TexizeBridge = {
   snippet?: (payload: { imageBase64: string; translate?: string; assetsDir?: string }) => Promise<{ ok: boolean; tex?: string; assets?: string[]; error?: string }>;
   status?: () => Promise<unknown>;
 };
+export type TdomEdit = {
+  path: string;
+  changes?: Array<{ offset: number; length: number; text: string }>;
+  full?: string;
+  closed?: true;
+};
 export type TdomBridge = {
-  start?: (engine?: string) => Promise<{ ok: boolean; url?: string; fallback?: boolean; error?: string }>;
-  status?: () => Promise<unknown>;
+  start?: (engine?: string) => Promise<{ ok: boolean; url?: string; fallback?: boolean; error?: string; code?: string; command?: string }>;
   stop?: () => Promise<{ ok: boolean; error?: string }>;
   push?: (payload: {
+    sync: number;
     source?: string;
     path?: string;
-    fresh?: boolean;
     workspaceRoot?: string;
     rootFile?: string;
     buffers?: Array<{ path: string; text: string }>;
     activePath?: string;
     clientEditAtEpochMs?: number;
-  }) => Promise<{ ok: boolean; url?: string; srcRev?: number; error?: string; limited?: boolean; pending?: boolean; pages?: number }>;
+  }) => Promise<{ ok: boolean; url?: string; srcRev?: number; error?: string; limited?: boolean; pending?: boolean; pages?: number; windowed?: boolean }>;
+  edit?: (payload: { sync: number; edits: TdomEdit[]; clientEditAtEpochMs?: number }) =>
+    Promise<{ ok: boolean; srcRev?: number; resync?: boolean; stale?: boolean; error?: string }>;
   fallbackMath?: (payload: unknown) => Promise<unknown>;
-  supersedePdf?: (id: string, abandon: boolean) => Promise<void>;
-  onPaperEditing?: (handler: (state: { workspaceRoot: string; rootFile: string; editingPaper: boolean; editEpoch: number }) => void) => () => void;
+  supersedePdf?: (id: string) => Promise<void>;
+  onEngineExited?: (handler: (state: { pageLimited?: boolean; error?: string | null }) => void) => () => void;
   onInputsChanged?: (handler: (target: { workspaceRoot: string; rootFile: string }) => void) => () => void;
   commandAvailable?: (command: string) => Promise<boolean>;
-  compilePdf?: (payload: { engine?: string; recoverIncompleteMath?: boolean; requestId?: string; workspaceRoot?: string; rootFile?: string; buffers?: Array<{ path: string; text: string }> }) => Promise<{
-    ok: boolean; data?: string; url?: string; generation?: number; code?: string; command?: string; error?: string; warning?: string; pendingBibliography?: boolean; missingDocumentEnd?: boolean; pendingMathCloser?: string; pendingMathFile?: string; emptyDocument?: boolean; editingPaper?: boolean; editEpoch?: number;
+  compilePdf?: (payload: { engine?: string; requestId?: string; workspaceRoot?: string; rootFile?: string; buffers?: Array<{ path: string; text: string }>; source?: string; path?: string; activePath?: string; fresh?: boolean; clientEditAtEpochMs?: number }) => Promise<{
+    ok: boolean; data?: string; url?: string; generation?: number; code?: string; command?: string; error?: string; warning?: string; pendingBibliography?: boolean; missingDocumentEnd?: boolean; pendingMathCloser?: string; pendingMathFile?: string; emptyDocument?: boolean;
   }>;
   setUnbuiltWindow?: (target: { workspaceRoot: string | null; pdfPath: string } | null) => Promise<{ ok: boolean }>;
   showWindowPdf?: (generation: number | null) => Promise<{ ok: boolean }>;
   focus?: (payload: { offset: number; filePath?: string }) => Promise<{ ok: boolean; scheduled?: boolean; error?: string }>;
-  snapshot?: (payload: { afterDocumentEpoch?: number; afterGeneration?: number }) => Promise<{
-    ok: boolean;
-    unchanged?: boolean;
-    pending?: boolean;
-    documentEpoch?: number;
-    generation?: number;
-    path?: string | null;
-    mainFile?: string | null;
-    mimeType?: string;
-    byteSize?: number;
-    data?: string;
-    error?: string | null;
-  }>;
   setWindowPreview?: (payload: {
     url: string;
     generation: number;

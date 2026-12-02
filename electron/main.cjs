@@ -373,8 +373,7 @@ workspace.setRootPath = (rootPath) => {
 };
 process.once("exit", () => workspaceWindowLock.releaseAll());
 const livePdfFallback = new LivePdfFallback(workspace, (workspaceRoot, rootFile) =>
-  sendToRenderer("preview:inputsChanged", { workspaceRoot, rootFile }),
-  state => sendToRenderer("preview:paperEditing", state));
+  sendToRenderer("preview:inputsChanged", { workspaceRoot, rootFile }));
 let historyController = null;
 let gitController = null;
 const projectBoundary = (root) => {
@@ -472,6 +471,7 @@ const getTdomEngineService = () => {
       fileAccess: macFileAccess,
       resourcesPath: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "Resources"),
       userDataPath: app.getPath("userData"),
+      onEngineExit: (state) => sendToRenderer("preview:engineExited", state),
     });
   }
   return tdomEngineService;
@@ -1039,20 +1039,12 @@ historyController = new HistoryController({
   quiesce: async ({ purpose } = {}) => {
     // A record only reads the folder, so builds and the live preview keep running. Collab
     // records one on every join and leave; stopping them there froze every editor for
-    // seconds and restarted the preview cold. A restore rewrites files, so it stops them.
+    // seconds and restarted the preview cold. A restore rewrites files, so it stops the
+    // writers. The live preview writes only its own work directory: it keeps its document,
+    // reads the restored files as they land, and takes the editors' text when the
+    // renderer resumes it.
     if (purpose === "record") return;
     await quiesceWorkspaceActivity();
-    if (tdomEngineService) {
-      await tdomEngineService.pushQueue;
-      const proc = tdomEngineService.proc;
-      tdomEngineService.stop();
-      if (proc && proc.exitCode === null && proc.signalCode === null) {
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("The live preview is still stopping. Try again.")), 10000);
-          proc.once("exit", () => { clearTimeout(timer); resolve(); });
-        });
-      }
-    }
   },
   advanceGeneration: () => { state.workspaceGeneration += 1; },
   afterRestore: async () => {
@@ -3161,13 +3153,6 @@ ipcMain.on("tex64:pdf", (event, message) => {
       pdfPath: typeof payload.path === "string" ? payload.path : null,
       ...(source ? { source } : {}),
     });
-    return;
-  }
-  if (type === "live-empty-error") {
-    const preview = pdfWindowManager.matchingLivePreview();
-    const detail = message.payload;
-    if (preview && !preview.hold && detail?.generation === preview.generation && detail.url === preview.url &&
-        Number.isSafeInteger(detail.srcRev)) sendToRenderer("pdf:emptyLiveError", detail);
     return;
   }
   if (type === "live-runtime-error") {

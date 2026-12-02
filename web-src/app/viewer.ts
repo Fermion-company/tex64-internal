@@ -174,7 +174,6 @@ export type ViewerDeps = {
     fallbackGeneration?: number;
     context?: { word: string; prev: string | null; next: string | null };
   }) => void;
-  onEmptyLiveError?: (detail: unknown) => void;
   onLiveRuntimeError?: (message: string | null) => void;
   onLiveSourceRequest?: (payload: {
     file: string;
@@ -440,11 +439,6 @@ export const createViewer = (deps: ViewerDeps) => {
           },
         },
       }));
-      return;
-    }
-    if (payload.type === "live-empty-error") {
-      const preview = matchingLivePreview();
-      if (preview && !preview.hold) deps.onEmptyLiveError?.((payload as { payload?: unknown }).payload);
       return;
     }
     if (payload.type === "live-runtime-error") {

@@ -29,7 +29,6 @@ export type EditorGroupState = {
   isComposing: boolean;
   compositionText: string;
   composingFilePath: string | null;
-  compositionBaseline?: { model: MonacoModel; text: string; dirty: boolean };
   pendingCompositionAction: (() => void) | null;
 };
 

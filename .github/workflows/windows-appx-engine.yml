@@ -1,0 +1,122 @@
+# The real-time preview engine inside the Store package. Builds the AppX the
+# way the release job does (same scripts, same electron-builder call, the
+# reserved identity), installs it on the runner under a certificate that
+# exists only there, and runs the engine from inside the installed package:
+# does a process with the package's identity still clone the resident
+# LuaLaTeX and answer keystrokes from checkpoints?
+#
+# Nothing here signs, uploads or submits a release artifact. The signed copy
+# is made in the runner's temp folder and deleted by the check script.
+name: Windows AppX live preview engine
+
+on:
+  push:
+    branches: ['main', 'claude/instant-preview']
+    paths:
+      - '.github/workflows/windows-appx-engine.yml'
+      - 'scripts/windows-appx-engine-check.ps1'
+      - 'scripts/check-live-preview-engine.cjs'
+      - 'electron/services/tdom-engine.cjs'
+      - 'electron/services/poppler-runtime.cjs'
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: tdom-engine branch, tag or commit to vendor
+        required: false
+
+concurrency:
+  group: windows-appx-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  appx:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      TDOM_ENGINE_REPOSITORY: https://github.com/Fermion-company/tdom-engine.git
+      TDOM_ENGINE_REF: ${{ inputs.engine_ref || 'main' }}
+      TEX64_WINDOWS_STORE_IDENTITY_NAME: Fermion.TeX64
+      TEX64_WINDOWS_STORE_APPLICATION_ID: TeX64
+      TEX64_WINDOWS_STORE_PUBLISHER: CN=63398D06-F7C1-4EA7-A13B-D1CE9B1CE856
+      TEX64_WINDOWS_STORE_PUBLISHER_DISPLAY_NAME: 株式会社Fermion
+      # Store ingestion signs AppX packages; the build itself signs nothing.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+      - name: Vendor the TDOM engine
+        shell: pwsh
+        run: |
+          $engineDir = Join-Path $env:RUNNER_TEMP "tdom-engine"
+          git clone --no-checkout $env:TDOM_ENGINE_REPOSITORY $engineDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not clone the TDOM engine" }
+          git -C $engineDir checkout --detach "origin/$env:TDOM_ENGINE_REF" 2>$null
+          if ($LASTEXITCODE -ne 0) { git -C $engineDir checkout --detach $env:TDOM_ENGINE_REF }
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out the TDOM engine ref" }
+          $env:TEX64_TDOM_ENGINE_DIR = $engineDir
+          npm run -s tdom:sync
+          if ($LASTEXITCODE -ne 0) { throw "Could not vendor the TDOM engine" }
+      - name: Fetch pinned Poppler runtime
+        shell: pwsh
+        run: |
+          npm run -s poppler:fetch -- --arch x64
+          if ($LASTEXITCODE -ne 0) { throw "Could not assemble the Poppler runtime" }
+      - name: Prepare application assets
+        shell: pwsh
+        run: |
+          npm run -s dist:prep
+          if ($LASTEXITCODE -ne 0) { throw 'dist:prep failed' }
+          npm run -s web:build
+          if ($LASTEXITCODE -ne 0) { throw 'web:build failed' }
+      # The release job's call, word for word.
+      - name: Build unsigned Store AppX
+        shell: pwsh
+        run: |
+          $storeVersion = node scripts/windows-store-version.cjs
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storeVersion)) {
+            throw "Could not derive a Microsoft Store package version"
+          }
+          npx --no-install electron-builder --win appx --x64 --publish never `
+            "--config.extraMetadata.version=$storeVersion" `
+            "--config.appx.identityName=$env:TEX64_WINDOWS_STORE_IDENTITY_NAME" `
+            "--config.appx.applicationId=$env:TEX64_WINDOWS_STORE_APPLICATION_ID" `
+            "--config.appx.publisher=$env:TEX64_WINDOWS_STORE_PUBLISHER" `
+            "--config.appx.publisherDisplayName=$env:TEX64_WINDOWS_STORE_PUBLISHER_DISPLAY_NAME"
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder could not build the AppX' }
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            collection-latexrecommended
+            collection-luatex
+            lm
+            lm-math
+            pgf
+            lua-ul
+            luacolor
+            synctex
+      - name: Install the AppX and run the engine inside the package
+        shell: pwsh
+        run: |
+          $appx = Get-ChildItem dist -Filter 'TeX64-*-win-x64.appx' -File | Select-Object -First 1
+          if (-not $appx) { throw 'The AppX was not produced' }
+          ./scripts/windows-appx-engine-check.ps1 -AppxPath $appx.FullName -OutDir (Join-Path $env:RUNNER_TEMP 'appx-check')
+      - name: Keep the check's logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appx-engine-check
+          path: |
+            ${{ runner.temp }}/appx-check/*.log
+            ${{ runner.temp }}/appx-check/*.exit
+            ${{ runner.temp }}/appx-check/*.cmd
+            ${{ runner.temp }}/appx-check/tdom-work/*
+          if-no-files-found: ignore

@@ -1,0 +1,868 @@
+{
+  "schema": 1,
+  "popplerVersion": "26.11.0",
+  "channel": "https://conda.anaconda.org/conda-forge",
+  "executables": [
+    "pdftocairo",
+    "pdftotext",
+    "pdfinfo"
+  ],
+  "targets": {
+    "darwin-arm64": {
+      "subdir": "osx-arm64",
+      "packages": [
+        {
+          "name": "cairo",
+          "version": "1.18.6",
+          "build": "hf699903_2",
+          "sha256": "190cc142c4fb9b5c05def1b75a460ff0346c44121467423f382ebe517da619f8",
+          "license": "LGPL-2.1-only OR MPL-1.1"
+        },
+        {
+          "name": "fontconfig",
+          "version": "2.18.4",
+          "build": "he47a414_0",
+          "sha256": "4c2f527e28e0e43d3963f4c702ec386cd29b7b3bbe9d48e9cf125ed0e4ebaf28",
+          "license": "MIT"
+        },
+        {
+          "name": "graphite2",
+          "version": "1.3.15",
+          "build": "h784d473_1",
+          "sha256": "471f34a187fdb4f2df33e26f2e471b16c239a5b277903f643d9c3a8c9a9f44ec",
+          "license": "LGPL-2.0-or-later"
+        },
+        {
+          "name": "icu",
+          "version": "79.1",
+          "build": "py311h7f96da7_0",
+          "sha256": "45c4961b3bdf4e95b9f37f69fe9531449789a3737dc4006b8e582747c6c2dc09",
+          "license": "MIT"
+        },
+        {
+          "name": "krb5",
+          "version": "1.22.2",
+          "build": "h34f8a20_2",
+          "sha256": "aaea1d42b07769920db2af7471ece9399d2613448863da64ad8272998db5db34",
+          "license": "MIT"
+        },
+        {
+          "name": "lcms2",
+          "version": "2.20",
+          "build": "hce41798_0",
+          "sha256": "a5474fb5eea0d8d7219c29362df161327f09f02cb32f11c5ab4fa7460fe7b356",
+          "license": "MIT"
+        },
+        {
+          "name": "lerc",
+          "version": "4.3.0",
+          "build": "h0699d0c_0",
+          "sha256": "93b1189cf3e47b93fe613dc08213cf22b892650097e8df77519e50f9301e9f62",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "libbrotlicommon",
+          "version": "1.2.1",
+          "build": "h1dcdb26_1",
+          "sha256": "21eb0f62d75c11e4d85b2502eae8978f6f5f918121ac114bb62fb23ed627fcfe",
+          "license": "MIT"
+        },
+        {
+          "name": "libbrotlidec",
+          "version": "1.2.1",
+          "build": "h5295a6a_1",
+          "sha256": "52c76b52f9dabe3ef66f146f2abf5c9a42fc119b74885eae7fde269d5194baa6",
+          "license": "MIT"
+        },
+        {
+          "name": "libcurl",
+          "version": "8.23.0",
+          "build": "h48bb406_1",
+          "sha256": "41f7d9f2b769a8f8ec1d59441fdaafc44687f1425088bb2440a56257f2d5864f",
+          "license": "curl"
+        },
+        {
+          "name": "libcxx",
+          "version": "23.1.6",
+          "build": "hc645fd0_0",
+          "sha256": "822b2a88313977594230b7be745324e4c50293a35cf9244bb19ecc9c2c385288",
+          "license": "Apache-2.0 WITH LLVM-exception"
+        },
+        {
+          "name": "libdeflate",
+          "version": "1.26",
+          "build": "h72bfca4_0",
+          "sha256": "f9c75ef67dbcc8e3c255d37e32948550bc8aa6752102c181686630b9ede96b8d",
+          "license": "MIT"
+        },
+        {
+          "name": "libexpat",
+          "version": "2.11.0",
+          "build": "h367fcd6_0",
+          "sha256": "d65a925b2a1c9356d37ee9417ff6e03bf31b91dfb0c3dc519ca5948488b17305",
+          "license": "MIT"
+        },
+        {
+          "name": "libfreetype6",
+          "version": "2.14.3",
+          "build": "h2ed5691_2",
+          "sha256": "d9b203d6484ad491b5b5f33d49a9d7a91189d776a9adae53d2b63af18ec11e6a",
+          "license": "GPL-2.0-only OR FTL"
+        },
+        {
+          "name": "libglib",
+          "version": "2.90.2",
+          "build": "h082bad5_0",
+          "sha256": "e918788d1516bc0c7d8c967e3994c5c1eb5e0735b46005cd3d027307837af3cc",
+          "license": "LGPL-2.1-or-later"
+        },
+        {
+          "name": "libharfbuzz",
+          "version": "15.2.0",
+          "build": "h3aa0ed0_0",
+          "sha256": "5876413e3371321d088a7f6fb6ca2782abeb00f56e62cb37af4af27fb88338f6",
+          "license": "MIT"
+        },
+        {
+          "name": "libiconv",
+          "version": "1.18",
+          "build": "he4c29f2_3",
+          "sha256": "689a14968267f2f97c07112fca5636e7d756036b9aee969911267c20bd3eea1f",
+          "license": "LGPL-2.1-only"
+        },
+        {
+          "name": "libintl",
+          "version": "1.0",
+          "build": "hae62183_1",
+          "sha256": "50cd23514846dd057c5d3d4f38e29a7948909e51b3b53b99fe4b8a541971edb0",
+          "license": "LGPL-2.1-or-later"
+        },
+        {
+          "name": "libjpeg-turbo",
+          "version": "3.2.1",
+          "build": "hb001647_0",
+          "sha256": "957469c69b3b9c9e6ae48dc1267c5c9dfe0db9e1aefa5fa9abf9798224aa23c9",
+          "license": "IJG AND BSD-3-Clause AND Zlib"
+        },
+        {
+          "name": "liblzma",
+          "version": "5.8.3",
+          "build": "h8088a28_1",
+          "sha256": "23d0630046a3e8b164d8f80f2b74ed2605af2e7050ab9913018056402fae4311",
+          "license": "0BSD"
+        },
+        {
+          "name": "libnghttp2",
+          "version": "1.71.0",
+          "build": "h29223de_0",
+          "sha256": "d533256cdb91c676b106728e8437a5d96e9c02dc6a99b948f1b04b04a92620c2",
+          "license": "MIT"
+        },
+        {
+          "name": "libpng",
+          "version": "1.6.59",
+          "build": "hf5e6511_0",
+          "sha256": "4de4dc4cb7432c328c1eaf4f7cc9c6b48c073eab1e9c6723d4533e6d57e7d595",
+          "license": "zlib-acknowledgement"
+        },
+        {
+          "name": "libpsl",
+          "version": "0.23.1",
+          "build": "h08d577c_2",
+          "sha256": "abbf2067e931cebbedf5440f188f127a71a709d8f01834b23e1c46eff09759cc",
+          "license": "MIT"
+        },
+        {
+          "name": "libsqlite",
+          "version": "3.54.1",
+          "build": "h9f98c0b_1",
+          "sha256": "ea89b54e0e59bae927358fe3b70fe8111fa475f3ef077a094187c58c7c504f03",
+          "license": "blessing"
+        },
+        {
+          "name": "libssh2",
+          "version": "1.11.1",
+          "build": "hbf2880b_2",
+          "sha256": "f84b5eabe4d700ed25de443f771289d88f7f23ad4f3ea8b356a69338b2782ccb",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "libtiff",
+          "version": "4.7.2",
+          "build": "h2d8d499_3",
+          "sha256": "85a81ab1c3b7b72629c4c14f2b48515db0a7c71f4574c3aec74001cdc2aa0e1e",
+          "license": "HPND"
+        },
+        {
+          "name": "libwebp-base",
+          "version": "1.6.0",
+          "build": "h202fb40_1",
+          "sha256": "0ff54650d470c7e54cbeffdd53a8c063e055a7bcf784388c0385ce5c4741b0f4",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "libzlib",
+          "version": "1.3.2",
+          "build": "h8088a28_3",
+          "sha256": "a18fa5d5bac452401459f966cf0d872224e8080c4ff93c77e168d43ab42ef9d7",
+          "license": "Zlib"
+        },
+        {
+          "name": "nspr",
+          "version": "4.41",
+          "build": "hfdc29e8_0",
+          "sha256": "c0799616992c70813b9a863ebb62b83813c263e5f45377f6eeae67e9521b173d",
+          "license": "MPL-2.0"
+        },
+        {
+          "name": "nss",
+          "version": "3.118",
+          "build": "h1c710a3_0",
+          "sha256": "d57f7b2cf2860a2a848e3dd43cc4f5488e60050a7d62af1834da3ee43911d9c4",
+          "license": "MPL-2.0"
+        },
+        {
+          "name": "openjpeg",
+          "version": "2.5.4",
+          "build": "h4d1e80c_2",
+          "sha256": "e71bd04b5d0e39f39a3c039d021d3b76cd65bee3032e7f859ab7082f0ace8be5",
+          "license": "BSD-2-Clause"
+        },
+        {
+          "name": "openssl",
+          "version": "3.6.5",
+          "build": "h55eecbc_0",
+          "sha256": "44fbc526456571a9fb8fa18157f6f269d4d4bd40eef20183a93b9c9296f94497",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "pcre2",
+          "version": "10.49",
+          "build": "he63d830_0",
+          "sha256": "f43b18fac9436fbd6c34e7d37cbf9db5c689beb90488d54326032ceb59e8905a",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "pixman",
+          "version": "0.46.4",
+          "build": "h784d473_3",
+          "sha256": "4779cd57231ce2e96fac643fcbdd4a6f51a57986264545445574e9c4acf526d3",
+          "license": "MIT"
+        },
+        {
+          "name": "poppler",
+          "version": "26.11.0",
+          "build": "h2c705c3_1",
+          "sha256": "b8a353fc491dbf259646c9fe06c31e5299f27bcbccb690a0fbdd4d024bd787ae",
+          "license": "GPL-2.0-or-later"
+        },
+        {
+          "name": "zstd",
+          "version": "1.6.0",
+          "build": "hc9dc16f_0",
+          "sha256": "b16003e36dbfc224fc06e0e789e70a8d17e97872d5b0f2dae9092d3a5394a875",
+          "license": "BSD-3-Clause"
+        }
+      ]
+    },
+    "darwin-x64": {
+      "subdir": "osx-64",
+      "packages": [
+        {
+          "name": "cairo",
+          "version": "1.18.6",
+          "build": "h147f883_2",
+          "sha256": "8821d4bc2557215290ec2e9c585538099a55cbef29f76e09346d8e9f57682786",
+          "license": "LGPL-2.1-only OR MPL-1.1"
+        },
+        {
+          "name": "fontconfig",
+          "version": "2.18.3",
+          "build": "h7f3b9c9_1",
+          "sha256": "4637141fa4f3a0f9b58afe4bda831adcb6964495600e97e7e2ed9763cd4f7eda",
+          "license": "MIT"
+        },
+        {
+          "name": "graphite2",
+          "version": "1.3.15",
+          "build": "h2fb4741_1",
+          "sha256": "8cc44569368289870f3cfe4a56f543ec15468398133545eae8d8c3ca4ef87774",
+          "license": "LGPL-2.0-or-later"
+        },
+        {
+          "name": "icu",
+          "version": "79.1",
+          "build": "py314h75928e5_0",
+          "sha256": "7fa4934226d42b1afb09734dc6269b1e03d15693568fbdc672e95e67e3bb24b9",
+          "license": "MIT"
+        },
+        {
+          "name": "krb5",
+          "version": "1.22.2",
+          "build": "h69064fd_2",
+          "sha256": "f41875ab241c4862b6bdb8316e5f4268ee8ff9e9115770d3d30a02028957c7c1",
+          "license": "MIT"
+        },
+        {
+          "name": "lcms2",
+          "version": "2.20",
+          "build": "h4e6bd4b_0",
+          "sha256": "3b5d0a763f5121408c0626171511e0e6635bc9c80ead798d1ef61841e9ac29cd",
+          "license": "MIT"
+        },
+        {
+          "name": "lerc",
+          "version": "4.3.0",
+          "build": "h64318d8_0",
+          "sha256": "140d3da1fcbafd1ce70f216ce73e1884ac7a653dc699494d98cf8966139e1283",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "libbrotlicommon",
+          "version": "1.2.1",
+          "build": "he0616a4_1",
+          "sha256": "89a5276029cbe32d5723cf6707fad6335b0b84715372904b6b252fac4b8c176e",
+          "license": "MIT"
+        },
+        {
+          "name": "libbrotlidec",
+          "version": "1.2.1",
+          "build": "h4a2f56c_1",
+          "sha256": "c09406e933c5f3315a9722f05e98faa4eb297029755016057b17d84acf9b3190",
+          "license": "MIT"
+        },
+        {
+          "name": "libcurl",
+          "version": "8.23.0",
+          "build": "h133525a_1",
+          "sha256": "574d46f14b00629b66c49f07d883faf074d221a8679dbe409732a7ad6e38a45c",
+          "license": "curl"
+        },
+        {
+          "name": "libcxx",
+          "version": "23.1.6",
+          "build": "h88b51c2_0",
+          "sha256": "a3c8011337fb36e3972152a2d18eaea0923dc4a67868f76c46792da7fbcb82f2",
+          "license": "Apache-2.0 WITH LLVM-exception"
+        },
+        {
+          "name": "libdeflate",
+          "version": "1.26",
+          "build": "hb7db194_0",
+          "sha256": "1e3fa4641e747414de5474380c7febdd92889017e3418ade6af03ee001872320",
+          "license": "MIT"
+        },
+        {
+          "name": "libexpat",
+          "version": "2.11.0",
+          "build": "h3332baf_0",
+          "sha256": "865e6651370587a36e49e9bff35f35c4dd78a094f8482a7705de68d785e76943",
+          "license": "MIT"
+        },
+        {
+          "name": "libfreetype6",
+          "version": "2.14.3",
+          "build": "h8afe040_2",
+          "sha256": "9c81d42ca311a1283fb8f79d05dae5659d86cf20f4e5d146a97836456537ccff",
+          "license": "GPL-2.0-only OR FTL"
+        },
+        {
+          "name": "libglib",
+          "version": "2.90.1",
+          "build": "h0c90e38_1",
+          "sha256": "1372d146d4de4c213b76f2a49361e25b2caaa31f49d82d0f9f7b8dd716dd79e1",
+          "license": "LGPL-2.1-or-later"
+        },
+        {
+          "name": "libharfbuzz",
+          "version": "15.2.0",
+          "build": "h0d80eaf_0",
+          "sha256": "80191a044354ef89bac57153756c303e6dec64edc9327dbc9354eece4b3cf7cd",
+          "license": "MIT"
+        },
+        {
+          "name": "libiconv",
+          "version": "1.18",
+          "build": "h4ae439b_3",
+          "sha256": "2389e03a58ed0f5e8f2469eb4d4ba80d0af378b38854ae5eee65e5b641244082",
+          "license": "LGPL-2.1-only"
+        },
+        {
+          "name": "libintl",
+          "version": "0.25.1",
+          "build": "h98e67c8_2",
+          "sha256": "1fad645b88742ad51dbaf9a6709fa9663edd663a4fed6b27c9c4cbc42fa9c514",
+          "license": "LGPL-2.1-or-later"
+        },
+        {
+          "name": "libjpeg-turbo",
+          "version": "3.2.1",
+          "build": "hd115831_0",
+          "sha256": "101188941d102ec036486d3deb8f6af449f1b08199c7d1abb9bf8a8c0e78eade",
+          "license": "IJG AND BSD-3-Clause AND Zlib"
+        },
+        {
+          "name": "liblzma",
+          "version": "5.8.3",
+          "build": "hbb4bfdb_1",
+          "sha256": "7915dac7c71c208e40e716e2f6d3eff41a8d5584e0e7c2d46f9bf9bd5f9aa739",
+          "license": "0BSD"
+        },
+        {
+          "name": "libnghttp2",
+          "version": "1.71.0",
+          "build": "h180c657_0",
+          "sha256": "ae587300c51ce6235b14262c88e8b984cdc958cc9516b5627cf5a2ccc848bc82",
+          "license": "MIT"
+        },
+        {
+          "name": "libpng",
+          "version": "1.6.59",
+          "build": "h4382c61_0",
+          "sha256": "4576bdf533292672b4aa955a43029343e25dcffaf8048d255b88e66b0860e602",
+          "license": "zlib-acknowledgement"
+        },
+        {
+          "name": "libpsl",
+          "version": "0.23.1",
+          "build": "h99f47fa_2",
+          "sha256": "57aded5bf35cab7f6a47e54144508443f09a533bfc34832b61b76b4913b5bd12",
+          "license": "MIT"
+        },
+        {
+          "name": "libsqlite",
+          "version": "3.54.1",
+          "build": "h84a4c17_1",
+          "sha256": "1074acb36b0d8495b97c6bed5ba1d72d787d3417d1c368eb62d6491d037d9de0",
+          "license": "blessing"
+        },
+        {
+          "name": "libssh2",
+          "version": "1.11.1",
+          "build": "hd53bb72_2",
+          "sha256": "98a84b9dfff70814b70246038f681d6b23f3c911fc00773660119f1d1686c2d5",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "libtiff",
+          "version": "4.7.2",
+          "build": "h1fb3b34_3",
+          "sha256": "32fe908a8058bebf82850eeb1c764bcd077759c430ab0435effa826d15443f22",
+          "license": "HPND"
+        },
+        {
+          "name": "libwebp-base",
+          "version": "1.6.0",
+          "build": "hb276fe9_1",
+          "sha256": "96263e9134164b6ca015a8cfba3a4cac9ca2429ddfebd25c120817fa608d2fdc",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "libzlib",
+          "version": "1.3.2",
+          "build": "hbb4bfdb_3",
+          "sha256": "b2dba286dd6632292b12296e761193b5ef9fb0eaeecaa481f5ba9af72c0c18e1",
+          "license": "Zlib"
+        },
+        {
+          "name": "nspr",
+          "version": "4.41",
+          "build": "h71d1bf3_0",
+          "sha256": "e9e3d7cdaedd85b39ece23fd81424fc1bbba01b6b219489fed0316dfc0066430",
+          "license": "MPL-2.0"
+        },
+        {
+          "name": "nss",
+          "version": "3.118",
+          "build": "h2b2a826_0",
+          "sha256": "5107dd376fbbed40a0556835e7ff25d09a4931f339a075167ebf370bbc945390",
+          "license": "MPL-2.0"
+        },
+        {
+          "name": "openjpeg",
+          "version": "2.5.4",
+          "build": "he4eae51_1",
+          "sha256": "2d9eef746dc20c5e829b0b10de6731c5c5ab01c55160364ecf05a1bfaea0cca6",
+          "license": "BSD-2-Clause"
+        },
+        {
+          "name": "openssl",
+          "version": "3.6.5",
+          "build": "h332eb6d_0",
+          "sha256": "d992d27aec2f1beac81f792c85b449546c030f06937b5b3ea7cf58431861dde4",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "pcre2",
+          "version": "10.47",
+          "build": "h31793e3_1",
+          "sha256": "9b3d0022e9f97939f7ea46661a4ef340c41ea137976bd38cfc4f7c5808a335d9",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "pixman",
+          "version": "0.46.4",
+          "build": "h2fb4741_3",
+          "sha256": "261a3af8cb2d08d206b6661abcd44ea234afd72cea52fe78ad5262cf26e86065",
+          "license": "MIT"
+        },
+        {
+          "name": "poppler",
+          "version": "26.11.0",
+          "build": "he9f7018_1",
+          "sha256": "62439023b3ba4b65ed6ac291d5bfc66c7797829fcc2f5f277c9c0943f1fbb577",
+          "license": "GPL-2.0-or-later"
+        },
+        {
+          "name": "zstd",
+          "version": "1.6.0",
+          "build": "h7710f1d_0",
+          "sha256": "d56bf285212f994bd5a5dada92a97a417b4f8c5effdf0e4039c54ad6d57b6b06",
+          "license": "BSD-3-Clause"
+        }
+      ]
+    },
+    "win32-x64": {
+      "subdir": "win-64",
+      "systemPackages": [
+        "ucrt"
+      ],
+      "packages": [
+        {
+          "name": "cairo",
+          "version": "1.18.6",
+          "build": "h26ed7c7_2",
+          "sha256": "394f90c7d11dc67dcac461690f5043961c04df9189a600d12489f0e31002d13a",
+          "license": "LGPL-2.1-only OR MPL-1.1"
+        },
+        {
+          "name": "fontconfig",
+          "version": "2.18.4",
+          "build": "hbf4c354_0",
+          "sha256": "6c74dfe9537e0b310979a0b7501b0518debb40dccee267ef696d66c3bac8b7eb",
+          "license": "MIT"
+        },
+        {
+          "name": "graphite2",
+          "version": "1.3.15",
+          "build": "h5112557_1",
+          "sha256": "93a59bdf944fb6f947bd7ad2f293d5d80db3a90f8ff8dfabc591e3752141e46f",
+          "license": "LGPL-2.0-or-later"
+        },
+        {
+          "name": "icu",
+          "version": "79.1",
+          "build": "h5112557_0",
+          "sha256": "f5ffc5548ff51e7fb8949eca909b919ff465401f8d8a79f5fec1d11f9d27b832",
+          "license": "MIT"
+        },
+        {
+          "name": "lcms2",
+          "version": "2.20",
+          "build": "hf2c6c5f_0",
+          "sha256": "7389c5b7fafa0ff27466df34fdadb70c726ad4377f0d97aed8edbc7d0a948155",
+          "license": "MIT"
+        },
+        {
+          "name": "lerc",
+          "version": "4.3.0",
+          "build": "hd936e49_0",
+          "sha256": "e96230bcb2e65df55c14c52ef2cbd5b688482fbb8760de59688879edcdfa3679",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "libbrotlicommon",
+          "version": "1.2.1",
+          "build": "hf02afa3_1",
+          "sha256": "ed187235399123ab072168af25ecf8be23f6d1e513a007c35b8bd2942d12eb8d",
+          "license": "MIT"
+        },
+        {
+          "name": "libbrotlidec",
+          "version": "1.2.1",
+          "build": "h84f9c24_1",
+          "sha256": "55a5c6ed5b70f92abee4761462b79179ddfd8aed79594bcc7dfd1e7eb6db6be3",
+          "license": "MIT"
+        },
+        {
+          "name": "libcurl",
+          "version": "8.23.0",
+          "build": "hbbc124c_1",
+          "sha256": "060150a24accc4cb13d9b8b7ae051c844eb05c6cc247616913234c27a93b8f19",
+          "license": "curl"
+        },
+        {
+          "name": "libdeflate",
+          "version": "1.26",
+          "build": "h1a1d4e4_0",
+          "sha256": "f51f28e894579387a531c53d97e058642ecfb232c4cb156c43c9121a9044f3d8",
+          "license": "MIT"
+        },
+        {
+          "name": "libexpat",
+          "version": "2.11.0",
+          "build": "h5461014_0",
+          "sha256": "3821f2020adeeb3f9f43d25a160f97f062b75406cc66e651af62620eaeccd53b",
+          "license": "MIT"
+        },
+        {
+          "name": "libfreetype6",
+          "version": "2.14.3",
+          "build": "hdbac1cb_2",
+          "sha256": "cbc650854003e434d4ff6c7b1a2667e38a4242ad8a391a1c5ff89721624065ce",
+          "license": "GPL-2.0-only OR FTL"
+        },
+        {
+          "name": "libglib",
+          "version": "2.90.2",
+          "build": "h7c262e9_0",
+          "sha256": "fc6f663f0d366f80b0bd6c6f9bfec74620892c9c1ad327d874f3bbfb9229d70b",
+          "license": "LGPL-2.1-or-later"
+        },
+        {
+          "name": "libharfbuzz",
+          "version": "15.2.0",
+          "build": "h9acc90c_0",
+          "sha256": "d983b5b23249d4465872001070c561e70c4da259f80c1d6b0f3852d3a5109130",
+          "license": "MIT"
+        },
+        {
+          "name": "libiconv",
+          "version": "1.18",
+          "build": "hc1393d2_3",
+          "sha256": "35e04e3ddac7720fc7c550a1c9f998604299d6a7bd1f3ec9b2825d825061daa2",
+          "license": "LGPL-2.1-only"
+        },
+        {
+          "name": "libintl",
+          "version": "0.22.5",
+          "build": "h5728263_4",
+          "sha256": "85b50be2209f3b8a873830ec9894477d260f4c7ba9540e65959f5812bf7219f8",
+          "license": "LGPL-2.1-or-later"
+        },
+        {
+          "name": "libjpeg-turbo",
+          "version": "3.2.1",
+          "build": "hfd05255_0",
+          "sha256": "195be7b2ff1eeff02b31cf366437a38d84560c2f6c4facd56b2969024f50957f",
+          "license": "IJG AND BSD-3-Clause AND Zlib"
+        },
+        {
+          "name": "liblzma",
+          "version": "5.8.3",
+          "build": "hfd05255_1",
+          "sha256": "d36c4a1e1f80fd08e18a407e03622ff2f34dfdd022da6488ad19603dea19e6d5",
+          "license": "0BSD"
+        },
+        {
+          "name": "libpng",
+          "version": "1.6.59",
+          "build": "hdc8cecf_0",
+          "sha256": "36050852deae6edc98d7b71489b8d07254e2753c69bd524bf5784927cd1f0b2c",
+          "license": "zlib-acknowledgement"
+        },
+        {
+          "name": "libpsl",
+          "version": "0.23.1",
+          "build": "h4dcadd6_2",
+          "sha256": "298fc481b7fb42aae5c4fec7a24074fe5784775afd02a9231ddd2e543a7d7510",
+          "license": "MIT"
+        },
+        {
+          "name": "libssh2",
+          "version": "1.11.1",
+          "build": "h734d217_2",
+          "sha256": "6c86faed4e898e4f55b212dd68393b15f5d047285d95ae7faf406d4237ca74a8",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "libtiff",
+          "version": "4.7.2",
+          "build": "hddd6eee_3",
+          "sha256": "5cfff0cfabd5d28956958aa6f0479d5ee3e471bbcf681c2f52ff2ebe1b3086fb",
+          "license": "HPND"
+        },
+        {
+          "name": "libzlib",
+          "version": "1.3.2",
+          "build": "hfd05255_3",
+          "sha256": "0629c2cc0404d3bb29d6baa7b4ba62da80797015e86de050db81ea5a07050527",
+          "license": "Zlib"
+        },
+        {
+          "name": "openjpeg",
+          "version": "2.5.4",
+          "build": "h90fa87c_2",
+          "sha256": "d1c630ccd9ae0898b48d84e986f4c330f66a25e535f99efe8cbf03f042b33da5",
+          "license": "BSD-2-Clause"
+        },
+        {
+          "name": "openssl",
+          "version": "3.6.5",
+          "build": "hf411b9b_0",
+          "sha256": "bc44625e0c6d83f3e02b5f6adc01e0e3ca7001d3d94e24959591a57f5a011b9a",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "pcre2",
+          "version": "10.49",
+          "build": "h8466c1e_0",
+          "sha256": "78f6df5c499f668989dc8967c6ab24af3e2529d0bf53ce983c7a8d713c39239f",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "name": "pixman",
+          "version": "0.46.4",
+          "build": "h5112557_3",
+          "sha256": "cad8b94c2b00264a15d469eed6dc53aac1c59c6d46f27ad1d91bfaf227cf136a",
+          "license": "MIT"
+        },
+        {
+          "name": "poppler",
+          "version": "26.11.0",
+          "build": "h466caf0_1",
+          "sha256": "868d18aadb9b9488b19e2c458bdf926df56f5b8e14461cca58dce0481a8578ea",
+          "license": "GPL-2.0-or-later"
+        },
+        {
+          "name": "vc14_runtime",
+          "version": "14.52.37029",
+          "build": "hfcedb63_45",
+          "sha256": "fc56758530ae98573f0caf9a1270a4e2c77f3c53a2662bac5a6ccd0998f5c94b",
+          "license": "LicenseRef-MicrosoftVisualCpp2015-2022Runtime"
+        },
+        {
+          "name": "zstd",
+          "version": "1.6.0",
+          "build": "h49982e4_0",
+          "sha256": "695ba7625e42c1daf7d8bc1182ffa323c3792c56bda054bf29a2a4536b40b039",
+          "license": "BSD-3-Clause"
+        }
+      ]
+    }
+  },
+  "legal": [
+    {
+      "name": "poppler-26.11.0.tar.xz",
+      "url": "https://poppler.freedesktop.org/poppler-26.11.0.tar.xz",
+      "sha256": "41c32680160addf5a8dd7a830e4869c01e9f6bee1abb91e44fabd1ba9d7828fb",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64",
+        "win32-x64"
+      ],
+      "reason": "poppler GPL-2.0-or-later corresponding source"
+    },
+    {
+      "name": "cairo-1.18.6.tar.xz",
+      "url": "https://cairographics.org/releases/cairo-1.18.6.tar.xz",
+      "sha256": "1c767308174337a74694da0f3ec069c271452163a1ef4540964c50c301f157d4",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64",
+        "win32-x64"
+      ],
+      "reason": "cairo LGPL-2.1-only OR MPL-1.1 corresponding source"
+    },
+    {
+      "name": "glib-2.90.2.tar.xz",
+      "url": "https://download.gnome.org/sources/glib/2.90/glib-2.90.2.tar.xz",
+      "sha256": "edf473b4f5ee70a31d2410622ee605dc4a2c8c46dbc0ec53c9abbaf3960232fd",
+      "targets": [
+        "darwin-arm64",
+        "win32-x64"
+      ],
+      "reason": "libglib LGPL-2.1-or-later corresponding source"
+    },
+    {
+      "name": "glib-2.90.1.tar.xz",
+      "url": "https://download.gnome.org/sources/glib/2.90/glib-2.90.1.tar.xz",
+      "sha256": "93c941aa17d5eb1d53fe838365f29a8b4e539c222a256d974ec8f30fc413e396",
+      "targets": [
+        "darwin-x64"
+      ],
+      "reason": "libglib LGPL-2.1-or-later corresponding source"
+    },
+    {
+      "name": "libiconv-1.18.tar.gz",
+      "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+      "sha256": "3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64",
+        "win32-x64"
+      ],
+      "reason": "libiconv LGPL-2.1-only corresponding source"
+    },
+    {
+      "name": "gettext-1.0.tar.xz",
+      "url": "https://ftp.gnu.org/pub/gnu/gettext/gettext-1.0.tar.xz",
+      "sha256": "71132a3fb71e68245b8f2ac4e9e97137d3e5c02f415636eb508ae607bc01add7",
+      "targets": [
+        "darwin-arm64"
+      ],
+      "reason": "libintl LGPL-2.1-or-later corresponding source"
+    },
+    {
+      "name": "gettext-0.25.1.tar.xz",
+      "url": "https://ftp.gnu.org/pub/gnu/gettext/gettext-0.25.1.tar.xz",
+      "sha256": "2c8294be238f03fb3fa65b8051057e5b68167f3e21f08008070cf40a7051ba22",
+      "targets": [
+        "darwin-x64"
+      ],
+      "reason": "libintl LGPL-2.1-or-later corresponding source"
+    },
+    {
+      "name": "gettext-0.22.5.tar.xz",
+      "url": "https://ftp.gnu.org/pub/gnu/gettext/gettext-0.22.5.tar.xz",
+      "sha256": "fe10c37353213d78a5b83d48af231e005c4da84db5ce88037d88355938259640",
+      "targets": [
+        "win32-x64"
+      ],
+      "reason": "libintl LGPL-2.1-or-later corresponding source"
+    },
+    {
+      "name": "graphite2-1.3.15.tgz",
+      "url": "https://github.com/silnrsi/graphite/releases/download/1.3.15/graphite2-1.3.15.tgz",
+      "sha256": "c6bc8b4252724665297f7cad0c55897285c673f9b8e6db3522ace833593fe0b1",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64",
+        "win32-x64"
+      ],
+      "reason": "graphite2 LGPL-2.0-or-later corresponding source"
+    },
+    {
+      "name": "freetype-LICENSE.TXT",
+      "url": "https://gitlab.freedesktop.org/freetype/freetype/-/raw/VER-2-14-3/LICENSE.TXT",
+      "sha256": "bd36c8b474855fa294c2ec5c184544478ef3720aad37d65a6296a4f264fd2d3b",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64",
+        "win32-x64"
+      ],
+      "reason": "FreeType dual-license notice (conveyed under the FreeType License)"
+    },
+    {
+      "name": "freetype-FTL.TXT",
+      "url": "https://gitlab.freedesktop.org/freetype/freetype/-/raw/VER-2-14-3/docs/FTL.TXT",
+      "sha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64",
+        "win32-x64"
+      ],
+      "reason": "FreeType License text"
+    },
+    {
+      "name": "nss-COPYING.txt",
+      "url": "https://hg.mozilla.org/projects/nss/raw-file/NSS_3_118_RTM/COPYING",
+      "sha256": "a20c1a32d1f8102432360b42e932869f7c11c7cdbacf9cac554c422132af47f4",
+      "targets": [
+        "darwin-arm64",
+        "darwin-x64"
+      ],
+      "reason": "NSS MPL-2.0 license text (not included in the conda package)"
+    }
+  ]
+}

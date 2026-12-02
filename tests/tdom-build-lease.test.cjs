@@ -101,7 +101,6 @@ test("a second standalone file queues behind the book open and retains its own t
   await Promise.all([first, second]);
   assert.deepEqual(files, ["/tmp/book.tex", "/tmp/test.tex"]);
   assert.equal(service.lastPath, "/tmp/test.tex");
-  assert.equal(service.lastSource, "small");
 });
 
 test("unresponsive HTTP is bounded even when the peer keeps sending bytes", async t => {

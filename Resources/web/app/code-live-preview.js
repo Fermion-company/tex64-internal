@@ -4,54 +4,19 @@
 // whether it is an in-tab surface or the configured Build window. The existing
 // PDF toolbar stays in place; no live-only preview surface is created. While the
 // `preview.realtime` flag is on and the app is in Code mode, this module
-// starts the local TDOM engine, streams the active .tex buffer to it as the
-// user types, and flips those viewers into live mode; each viewer swaps only
-// its page canvas for the engine's embedded client, keeping its own toolbar
-// and chrome. Turning the flag off restores the static PDF everywhere and
-// stops the engine.
+// starts the local TDOM engine, opens the document in it, and then sends each
+// change the editor makes as the editor reported it (offset, length, text):
+// nothing on a keystroke's way reads or compares a whole file. The viewers
+// flip into live mode; each swaps only its page canvas for the engine's
+// embedded client, keeping its own toolbar and chrome. Turning the flag off
+// restores the static PDF everywhere and stops the engine.
+//
+// The engine runs LuaLaTeX on macOS, Windows and Linux. For documents built
+// with pdfLaTeX, XeLaTeX or upLaTeX the same flag typesets the whole document
+// as a Build does, newest text only.
 import { editorSettings } from "./editor-settings/editor-settings-store.js";
 import { uiText } from "./i18n.js";
 import { getEditorModelPath } from "./editor-session/model-path.js";
-// Real-app typing → paper (25 tokens, 320ms apart, solo 2-page document):
-// 80/120ms gave p50 103ms / p90 144ms; 16/32ms gave p50 45ms / p90 52ms.
-// The wait only has to outlast the task that made the edit, so that the
-// companion edit the editor makes in that same task (the \end{…} after a
-// \begin{…}, a closing \]) goes out with it: a timer does that at any
-// length. A frame's worth of waiting was a sixth of a keystroke's whole way
-// to the paper.
-const TYPING_PUSH_DELAY_MS = 1;
-const TYPING_PUSH_MAX_WAIT_MS = 4;
-// Trailing debounce with an upper bound: a burst of keystrokes closer than
-// delayMs would otherwise keep pushing the task back and the paper would not
-// move until the hands stop. With maxWaitMs the task also fires once that much
-// time has passed since the first deferred call, so a long run of typing still
-// updates every maxWaitMs.
-const createDebouncedTask = (task, delayMs, maxWaitMs = 0) => {
-    let timer = null;
-    let firstDeferredAt = 0;
-    const fire = () => {
-        timer = null;
-        firstDeferredAt = 0;
-        task();
-    };
-    const schedule = () => {
-        const now = Date.now();
-        if (timer)
-            clearTimeout(timer);
-        if (!firstDeferredAt)
-            firstDeferredAt = now;
-        const wait = maxWaitMs > 0 ? Math.min(delayMs, Math.max(0, firstDeferredAt + maxWaitMs - now)) : delayMs;
-        timer = setTimeout(fire, wait);
-    };
-    schedule.isScheduled = () => timer !== null;
-    schedule.cancel = () => {
-        if (timer)
-            clearTimeout(timer);
-        timer = null;
-        firstDeferredAt = 0;
-    };
-    return schedule;
-};
 // Runs the task when the code that asked for it has finished, before the
 // browser does anything else. A timer, even of one millisecond, waits until
 // the editor has laid out and painted the keystroke: 10 ms and more on the
@@ -79,17 +44,34 @@ const createMicrotaskTask = (task) => {
     };
     return schedule;
 };
+const createDelayedTask = (task, delayMs) => {
+    let timer = null;
+    const schedule = () => {
+        if (timer)
+            clearTimeout(timer);
+        timer = setTimeout(() => {
+            timer = null;
+            task();
+        }, delayMs);
+    };
+    schedule.cancel = () => {
+        if (timer)
+            clearTimeout(timer);
+        timer = null;
+    };
+    return schedule;
+};
 // One change of ordinary characters (or a deletion): nothing the editor
 // answers with an edit of its own, as it does for a brace, a backslash
 // command or a new line.
 const PLAIN_TYPED_TEXT_RE = /^[^\\{}[\]$%&#^_~\r\n]*$/;
 const isPlainTypedChange = (event) => {
     var _a;
-    return !!event && event.isFlush !== true && Array.isArray(event.changes) && event.changes.length === 1 &&
+    return event.isFlush !== true && Array.isArray(event.changes) && event.changes.length === 1 &&
         typeof ((_a = event.changes[0]) === null || _a === void 0 ? void 0 : _a.text) === "string" && PLAIN_TYPED_TEXT_RE.test(event.changes[0].text);
 };
 const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins)$/i;
-export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, closeFirstPaper, }) => {
+export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, closeFirstPaper, }) => {
     var _a, _b;
     // The document the live paper follows, decided like a Build: a file that is
     // a document itself (\documentclass … \begin{document}) is its own root even
@@ -102,8 +84,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
     // in a listing used to become its own live root, and its paper never came.
     const VERBATIM_ENV = "(?:[A-Za-z@]*[Vv]erbatim[A-Za-z@*]*|lstlisting\\*?|minted\\*?|[A-Za-z@]*[Ll]isting[A-Za-z@*]*|filecontents\\*?|comment|luacode\\*?)";
     const VERBATIM_RE = new RegExp(`\\\\begin\\s*\\{(${VERBATIM_ENV})\\}[\\s\\S]*?\\\\end\\s*\\{\\1\\}`, "g");
+    const STANDALONE_SCAN = 262144;
     const isStandaloneSource = (text) => {
-        const source = text.slice(0, 262144)
+        const source = text.slice(0, STANDALONE_SCAN)
             .replace(/(^|[^\\])%[^\n]*/g, "$1")
             .replace(VERBATIM_RE, " ")
             .replace(/\\KKcodeS[\s\S]*?\\KKcodeE/g, " ")
@@ -117,6 +100,29 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             return false;
         return !/\\(?:begin\s*\{|part\b|chapter\b|(?:sub)*section\b|input\b|include\b)/.test(source.slice(0, documentClass.index));
     };
+    // The answer for a file holds until an edit lands before the point that
+    // decided it (the end of its \begin{document} line, or the end of the scan).
+    const standaloneAnswers = new WeakMap();
+    const standaloneOf = (model, readText) => {
+        const cached = model ? standaloneAnswers.get(model) : undefined;
+        if (cached)
+            return cached.value;
+        const text = readText();
+        const value = isStandaloneSource(text);
+        const body = text.slice(0, STANDALONE_SCAN).search(/\\begin\s*\{document\}[^\n]*/);
+        if (model)
+            standaloneAnswers.set(model, { value, decidedBy: body < 0 ? STANDALONE_SCAN : body + 64 });
+        return value;
+    };
+    const forgetStandalone = (model, event) => {
+        var _a;
+        const cached = standaloneAnswers.get(model);
+        if (!cached)
+            return;
+        if (event.isFlush || !((_a = event.changes) === null || _a === void 0 ? void 0 : _a.length) ||
+            event.changes.some((change) => change.rangeOffset < cached.decidedBy))
+            standaloneAnswers.delete(model);
+    };
     let queuedDefault = null;
     let queuedLastBuild = null;
     const currentLiveRoot = () => {
@@ -128,8 +134,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         const prefix = root && `${root}\0`;
         return prefix && (key === null || key === void 0 ? void 0 : key.startsWith(prefix)) ? key.slice(prefix.length) : null;
     };
-    // The edit notification, dirty tabs and the background poll can all request
-    // the same revision. Flatten Monaco's piece tree once for that revision.
+    // A full push reads every dirty buffer once per revision.
     let modelTexts = new WeakMap();
     const readModelText = (model) => {
         var _a;
@@ -150,7 +155,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             ? readModelText(model)
             : (_c = (_b = editor.getValue) === null || _b === void 0 ? void 0 : _b.call(editor)) !== null && _c !== void 0 ? _c : "";
     };
-    const liveRootFor = (path, readText) => {
+    const liveRootFor = (path, isStandalone) => {
         var _a, _b;
         const configuredRoot = getRootFile();
         const isTex = Boolean(path && path.toLowerCase().endsWith(".tex"));
@@ -184,7 +189,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             }
             if (owner && /\.tex$/i.test(owner))
                 return owner;
-            if (isStandaloneSource(readText()))
+            if (isStandalone())
                 return path;
         }
         if (configuredRoot && (getRootSource === null || getRootSource === void 0 ? void 0 : getRootSource()) === "manual")
@@ -196,6 +201,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
     let active = false;
     let starting = null;
     let engineStarted = false;
+    // The engine (or the PDF compiler) holds a document for this window until
+    // the preview is switched off.
+    let engineKept = false;
     let compileEngine = "lualatex";
     let fallback = false;
     let publishedFallback = false;
@@ -204,6 +212,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
     let fallbackBuildInProgress = false;
     let runningPdf = null;
     let retryStartAfter = 0;
+    let startFailures = 0;
+    let pushRetryAfter = 0;
+    let pushFailures = 0;
     let engineUrl = null;
     let liveGeneration = 0;
     let lifecycleVersion = 0;
@@ -211,18 +222,11 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
     let liveSessionKey = null;
     let liveTarget = null;
     let boundEditor = null;
-    let boundPath = null;
-    let disposable = null;
-    let compositionDisposable = null;
     let cursorDisposable = null;
     let queuedSessionKey = null;
     let queuedActivePath;
-    let queuedBuffers = new Map();
-    let pendingPush = null;
-    let pushing = false;
+    let queuedEditVersion = -1;
     let latestInputAtEpochMs = 0;
-    let nextExactInputId = 0;
-    const pendingExactInputs = new Map();
     // Session and edit version a completed Build typeset. Dirty-only buffers
     // cannot tell a saved edit from the Build's source, so edits are counted.
     let builtSnapshot = null;
@@ -236,27 +240,22 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
     let liveExpectedSrcRev = null;
     let lastWindowPreviewKey = null;
     // The resident engine has a page budget. A document without a usable
-    // chapter window still updates through the single-flight PDF compiler.
+    // chapter window still updates through the PDF compiler.
     let limitedSessionKey = null;
     let waitingForChapter = false;
-    let recoveringEmptyPaper = false;
-    let tryingRetainedPaper = false;
-    let cleanPaper = null;
-    let editEpoch = -1;
-    let editingPaper = false;
-    const resumeCleanPaper = () => {
-        if (!active || !recoveringEmptyPaper || editingPaper || !cleanPaper ||
-            cleanPaper.pushVersion !== latestPushVersion || cleanPaper.editVersion !== sourceEditVersion ||
-            buildOwnsView || fallbackBuildInProgress)
-            return;
-        cleanPaper = null;
-        recoveringEmptyPaper = false;
-        sourceRefreshPending = true;
-        pushCurrent();
-    };
-    let nativeSourceRev = null;
-    let emptyPaperErrorRev = null;
-    const usingPdf = () => fallback || recoveringEmptyPaper || (limitedSessionKey !== null && !waitingForChapter && Boolean(bridge === null || bridge === void 0 ? void 0 : bridge.compilePdf));
+    // Edits since the last full push. `sync` names that push: the edits made
+    // after it are ranges into its snapshot, and main sends them after it.
+    // A file is `synced` once the engine has this sync's text of it from the
+    // editor; until then its first change goes whole (a clean root or chapter
+    // reached the engine from disk, which may differ in its line ends or BOM).
+    let sync = 0;
+    let synced = new Set();
+    let windowed = false;
+    const pendingEdits = new Map();
+    // PDF path: a compile of the newest text is wanted.
+    let pdfWanted = false;
+    let compilingPdf = false;
+    const usingPdf = () => fallback || (limitedSessionKey !== null && !waitingForChapter && Boolean(bridge === null || bridge === void 0 ? void 0 : bridge.compilePdf));
     // A close is the user's choice. Only offer the first paper once for
     // this document until Live is switched off or another document opens.
     let firstPaperSession = null;
@@ -288,10 +287,10 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
     const focusCurrent = () => {
         if (!active || !engineStarted || fallback || !(bridge === null || bridge === void 0 ? void 0 : bridge.focus))
             return;
-        // A character insertion moves the Monaco caret too. Let its source
-        // push finish first; otherwise a speculative warm against the old source
-        // can grab the resident chain just before the real edit arrives.
-        if (pushing || pendingPush || latestInputAtEpochMs) {
+        // A character insertion moves the Monaco caret too. Let its edit go
+        // first; a warm against the old source could take the resident chain
+        // just before the real edit arrives.
+        if (pendingEdits.size) {
             debouncedFocus();
             return;
         }
@@ -301,7 +300,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             return;
         void bridge.focus({ offset, filePath: source === null || source === void 0 ? void 0 : source.path }).catch(() => { });
     };
-    const debouncedFocus = createDebouncedTask(focusCurrent, 160);
+    const debouncedFocus = createDelayedTask(focusCurrent, 160);
     // Flip the existing PDF surfaces into or out of live mode. The PDF
     // frame keeps its ordinary toolbar and swaps only the page canvas for the
     // embedded incremental renderer. While a completed Build owns the paper,
@@ -335,16 +334,16 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         console.warn("[live-preview]", message);
         onRuntimeError(uiText("Real-time preview could not start.", "リアルタイムプレビューを起動できませんでした。") + ` ${message}`);
     };
+    const showMissingCommand = (tool) => {
+        missingCommand = { name: tool, checkAfter: Date.now() + 5000 };
+        onRuntimeError(uiText(`Install ${tool} to update the real-time preview.`, `プレビューの更新には ${tool} が必要です。`));
+    };
     const clearFallbackPaper = () => {
         var _a;
         publishedFallback = false;
         for (const group of getEditorGroups())
             group.viewer.showFallbackPreview(null, null);
         void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.showWindowPdf) === null || _a === void 0 ? void 0 : _a.call(bridge, null));
-    };
-    const editorModelPath = (editor) => {
-        var _a, _b;
-        return getEditorModelPath((_b = (_a = editor === null || editor === void 0 ? void 0 : editor.getModel) === null || _a === void 0 ? void 0 : _a.call(editor)) !== null && _b !== void 0 ? _b : null);
     };
     const sameFilePath = (left, right) => {
         const comparable = (value) => {
@@ -353,22 +352,14 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         };
         return comparable(left) === comparable(right);
     };
-    const activeEditorPathMismatch = () => {
-        const group = getActiveGroup();
-        const path = group.currentFilePath;
-        const editor = group.editor;
-        if (!path || !PROJECT_SOURCE_RE.test(path) || !(editor === null || editor === void 0 ? void 0 : editor.getValue))
-            return false;
-        const modelPath = editorModelPath(editor);
-        return Boolean(modelPath && !sameFilePath(modelPath, path));
-    };
     const currentProjectSource = () => {
+        var _a, _b;
         const group = getActiveGroup();
         const path = group.currentFilePath;
         const editor = group.editor;
         if (!path || !PROJECT_SOURCE_RE.test(path) || !(editor === null || editor === void 0 ? void 0 : editor.getValue))
             return null;
-        const modelPath = editorModelPath(editor);
+        const modelPath = getEditorModelPath((_b = (_a = editor.getModel) === null || _a === void 0 ? void 0 : _a.call(editor)) !== null && _b !== void 0 ? _b : null);
         // One Monaco editor is reused while setModel switches files. During that
         // handoff currentFilePath and the actual model can briefly name different
         // files; never attach one model's bytes to the other's path.
@@ -376,169 +367,113 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             return null;
         return { group, path, editor };
     };
-    const sameBuffers = (left, right) => {
-        if (left.size !== right.size)
-            return false;
-        for (const [path, text] of left)
-            if (right.get(path) !== text)
-                return false;
-        return true;
-    };
-    const captureExactInput = (path, editor, editedAtEpochMs) => {
-        if (!path || !PROJECT_SOURCE_RE.test(path) || !(editor === null || editor === void 0 ? void 0 : editor.getValue))
-            return;
-        const workspaceRoot = getWorkspaceRoot();
-        const text = readEditorText(editor);
-        const rootFile = liveRootFor(path, () => text);
-        const sessionKey = workspaceRoot && rootFile
-            ? `${workspaceRoot}\0${rootFile}`
-            : path.toLowerCase().endsWith(".tex") ? `legacy\0${path}` : null;
-        if (!sessionKey)
-            return;
-        pendingExactInputs.set(path, {
-            id: ++nextExactInputId,
-            sessionKey,
-            path,
-            text,
-            editAtEpochMs: editedAtEpochMs,
-        });
-    };
-    const clearAcceptedExactInputs = (snapshot, allowEquivalentBytes = false) => {
-        for (const [path, exactInput] of pendingExactInputs) {
-            if (exactInput.sessionKey !== snapshot.sessionKey)
-                continue;
-            const sameCapture = snapshot.exactInputIds.get(path) === exactInput.id;
-            const sameAcceptedBytes = snapshot.buffers.get(path) === exactInput.text;
-            if (sameCapture || (allowEquivalentBytes && sameAcceptedBytes))
-                pendingExactInputs.delete(path);
-        }
-    };
-    const currentSnapshot = () => {
-        var _a, _b, _c, _d, _e, _f, _g, _h;
-        // Keep event-time captures queued until the editor group's path catches up
-        // with its newly installed model. The capture itself is already bound to
-        // the model URI, so no keystroke is lost while dispatch is held.
-        if (activeEditorPathMismatch())
+    // The document the editor's front file belongs to, without reading any
+    // buffer but (once per edit before its \begin{document}) the front one.
+    const currentSession = () => {
+        var _a, _b, _c, _d, _e, _f;
+        const group = getActiveGroup();
+        const editor = group.editor;
+        const modelPath = getEditorModelPath((_b = (_a = editor === null || editor === void 0 ? void 0 : editor.getModel) === null || _a === void 0 ? void 0 : _a.call(editor)) !== null && _b !== void 0 ? _b : null);
+        // The editor is between two models: wait until its path catches up.
+        if (group.currentFilePath && PROJECT_SOURCE_RE.test(group.currentFilePath) && (editor === null || editor === void 0 ? void 0 : editor.getValue) &&
+            modelPath && !sameFilePath(modelPath, group.currentFilePath))
             return null;
-        let composing;
-        for (const group of getEditorGroups()) {
-            const path = group.currentFilePath;
-            if (!group.isComposing || !path || !PROJECT_SOURCE_RE.test(path))
-                continue;
-            const baseline = group.compositionBaseline;
-            const editor = group.editor;
-            if (!baseline || path !== group.composingFilePath || ((_a = editor === null || editor === void 0 ? void 0 : editor.getModel) === null || _a === void 0 ? void 0 : _a.call(editor)) !== baseline.model)
-                return null;
-            (composing !== null && composing !== void 0 ? composing : (composing = new Map())).set(baseline.model, { path, baseline });
-        }
         const current = currentProjectSource();
-        const model = (_c = current === null || current === void 0 ? void 0 : (_b = current.editor).getModel) === null || _c === void 0 ? void 0 : _c.call(_b);
-        const committedText = () => { var _a, _b; return (_b = (model && ((_a = composing === null || composing === void 0 ? void 0 : composing.get(model)) === null || _a === void 0 ? void 0 : _a.baseline.text))) !== null && _b !== void 0 ? _b : (current ? readEditorText(current.editor) : ""); };
+        const model = ((_e = (_d = current === null || current === void 0 ? void 0 : (_c = current.editor).getModel) === null || _d === void 0 ? void 0 : _d.call(_c)) !== null && _e !== void 0 ? _e : null);
         const workspaceRoot = getWorkspaceRoot();
-        const rootFile = liveRootFor((_d = current === null || current === void 0 ? void 0 : current.path) !== null && _d !== void 0 ? _d : null, committedText);
+        const rootFile = liveRootFor((_f = current === null || current === void 0 ? void 0 : current.path) !== null && _f !== void 0 ? _f : null, () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""));
+        if (workspaceRoot && rootFile) {
+            return {
+                current,
+                workspaceRoot,
+                rootFile,
+                sessionKey: `${workspaceRoot}\0${rootFile}`,
+                target: /\.tex$/i.test(rootFile) ? { workspaceRoot, pdfPath: rootFile.replace(/\.tex$/i, ".pdf") } : null,
+            };
+        }
+        if (!current || !current.path.toLowerCase().endsWith(".tex"))
+            return null;
+        return {
+            current,
+            workspaceRoot: null,
+            rootFile: null,
+            sessionKey: `legacy\0${current.path}`,
+            target: { workspaceRoot: null, pdfPath: current.path.replace(/\.tex$/i, ".pdf") },
+        };
+    };
+    // Everything a full push or a whole-document compile sends: the root plus
+    // every dirty buffer (clean files come from the project on disk).
+    const currentSnapshot = () => {
+        const session = currentSession();
+        if (!session)
+            return null;
+        const { current, workspaceRoot, rootFile, sessionKey, target } = session;
         if (workspaceRoot && rootFile) {
             const buffers = new Map();
-            const readCommitted = composing
-                ? (model) => { var _a, _b; return (_b = (_a = composing.get(model)) === null || _a === void 0 ? void 0 : _a.baseline.text) !== null && _b !== void 0 ? _b : readModelText(model); }
-                : readModelText;
-            for (const snapshot of getDirtyFileSnapshots(readCommitted)) {
+            for (const snapshot of getDirtyFileSnapshots(readModelText)) {
                 if (snapshot.isDirty && !snapshot.truncated && PROJECT_SOURCE_RE.test(snapshot.path)) {
                     buffers.set(snapshot.path, snapshot.content);
                 }
             }
-            // Clean files come from the project snapshot on disk. Serializing the
-            // clean root only while its tab is active would turn a root/child tab
-            // switch into a source edit. External reloads explicitly call
-            // refreshSource below, which forces a same-session disk refresh.
             if ((current === null || current === void 0 ? void 0 : current.group.isDirty) && !buffers.has(current.path)) {
-                buffers.set(current.path, committedText());
+                buffers.set(current.path, readEditorText(current.editor));
             }
-            const sessionKey = `${workspaceRoot}\0${rootFile}`;
-            const exactInputs = [...pendingExactInputs.values()].filter((input) => input.sessionKey === sessionKey);
-            // A save can make the active buffer clean before the deferred task runs.
-            // Keep the exact bytes observed by the editor notification until the
-            // engine accepts them; a later clean snapshot removes the overlay.
-            for (const exactInput of exactInputs)
-                buffers.set(exactInput.path, exactInput.text);
-            // The candidate may make a clean file dirty, or temporarily make
-            // a dirty file equal to disk. Keep the pre-composition overlay.
-            if (composing)
-                for (const { path, baseline } of composing.values()) {
-                    if (baseline.dirty)
-                        buffers.set(path, baseline.text);
-                    else
-                        buffers.delete(path);
-                }
             return {
                 sessionKey,
                 buffers,
-                exactInputIds: new Map(exactInputs.map((input) => [input.path, input.id])),
-                target: /\.tex$/i.test(rootFile)
-                    ? { workspaceRoot, pdfPath: rootFile.replace(/\.tex$/i, ".pdf") } : null,
+                target,
                 payload: {
                     workspaceRoot,
                     rootFile,
                     buffers: [...buffers].map(([path, text]) => ({ path, text })),
                     // the file in front: of a document past the Live length, its chapter is the one kept live
                     activePath: current === null || current === void 0 ? void 0 : current.path,
-                    fresh: sessionKey !== queuedSessionKey,
-                    clientEditAtEpochMs: exactInputs.length === 1
-                        ? exactInputs[0].editAtEpochMs : latestInputAtEpochMs || undefined,
+                    clientEditAtEpochMs: latestInputAtEpochMs || undefined,
                 },
             };
         }
-        if (!current || !current.path.toLowerCase().endsWith(".tex"))
-            return null;
-        const source = committedText();
-        const sessionKey = `legacy\0${current.path}`;
-        const exactInput = ((_e = pendingExactInputs.get(current.path)) === null || _e === void 0 ? void 0 : _e.sessionKey) === sessionKey
-            ? pendingExactInputs.get(current.path) : null;
+        const source = readEditorText(current.editor);
         return {
             sessionKey,
-            buffers: new Map([[current.path, (_f = exactInput === null || exactInput === void 0 ? void 0 : exactInput.text) !== null && _f !== void 0 ? _f : source]]),
-            exactInputIds: new Map(exactInput ? [[current.path, exactInput.id]] : []),
-            target: { workspaceRoot: null, pdfPath: current.path.replace(/\.tex$/i, ".pdf") },
+            buffers: new Map([[current.path, source]]),
+            target,
             payload: {
-                source: (_g = exactInput === null || exactInput === void 0 ? void 0 : exactInput.text) !== null && _g !== void 0 ? _g : source,
+                source,
                 path: current.path,
-                fresh: sessionKey !== queuedSessionKey,
-                clientEditAtEpochMs: (_h = exactInput === null || exactInput === void 0 ? void 0 : exactInput.editAtEpochMs) !== null && _h !== void 0 ? _h : (latestInputAtEpochMs || undefined),
+                clientEditAtEpochMs: latestInputAtEpochMs || undefined,
             },
         };
     };
+    const resetEdits = () => {
+        pendingEdits.clear();
+        flushEditsSoon.cancel();
+        synced = new Set();
+    };
     const retireObsoleteSession = (nextSessionKey) => {
         var _a;
-        for (const [path, exactInput] of pendingExactInputs) {
-            if (exactInput.sessionKey !== nextSessionKey)
-                pendingExactInputs.delete(path);
-        }
         const queuedSessionIsObsolete = queuedSessionKey !== null && queuedSessionKey !== nextSessionKey;
         const visibleSessionIsObsolete = liveSessionKey !== null && liveSessionKey !== nextSessionKey;
         if (!queuedSessionIsObsolete && !visibleSessionIsObsolete)
             return;
-        // Invalidate an in-flight result immediately, before the push
-        // debounce. Otherwise a completed /open for the previous project can
-        // briefly reactivate its iframe after the editor has already switched.
+        // Invalidate an in-flight result immediately. Otherwise a completed
+        // /open for the previous project can briefly reactivate its iframe after
+        // the editor has already switched.
         retireFirstPaper(true);
-        recoveringEmptyPaper = false;
-        emptyPaperErrorRev = null;
-        nativeSourceRev = null;
         pdfRetry = null;
         missingCommand = null;
         if (runningPdf)
-            void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, runningPdf.id, true));
+            void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, runningPdf.id));
         lifecycleVersion += 1;
         latestPushVersion += 1;
-        pendingPush = null;
+        pdfWanted = false;
         queuedSessionKey = null;
-        queuedBuffers.clear();
+        resetEdits();
         builtSnapshot = null;
         buildOwnsView = false;
         liveExpectedSrcRev = null;
         if (usingPdf() || publishedFallback) {
             buildViewVersion += 1;
             fallbackBuildInProgress = false;
-            fallbackDrain.cancel();
             clearFallbackPaper();
         }
         if (engineUrl || visibleSessionIsObsolete) {
@@ -548,9 +483,6 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             distributeLive(null, liveGeneration);
         }
     };
-    const matchesQueuedSource = (snapshot) => snapshot.sessionKey === queuedSessionKey &&
-        snapshot.payload.activePath === queuedActivePath &&
-        sameBuffers(snapshot.buffers, queuedBuffers);
     let limitedRetryTimer = null;
     const retryLimited = (sessionKey) => {
         if (limitedRetryTimer !== null)
@@ -569,10 +501,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         limitedSessionKey = sessionKey;
         lifecycleVersion += 1;
         latestPushVersion += 1;
-        debouncedPush.cancel();
-        typedPush.cancel();
+        flushEditsSoon.cancel();
         debouncedFocus.cancel();
-        pendingPush = null;
+        resetEdits();
         latestInputAtEpochMs = 0;
         builtSnapshot = null;
         buildOwnsView = false;
@@ -584,372 +515,433 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         distributeLive(null, liveGeneration);
         if (usingPdf()) {
             sourceRefreshPending = true;
-            debouncedPush();
+            pushCurrent();
         }
     };
-    const drainPushes = async () => {
-        var _a, _b, _c, _d, _e;
-        if (pushing || !(bridge === null || bridge === void 0 ? void 0 : bridge.push) || fallbackBuildInProgress)
+    // ---- the engine: edits as ranges ------------------------------------
+    const releaseBuildFor = (releaseBuildView, srcRev) => {
+        if (!buildOwnsView || releaseBuildView !== buildViewVersion)
+            return false;
+        builtSnapshot = null;
+        buildOwnsView = false;
+        liveExpectedSrcRev = Number.isInteger(srcRev) ? Number(srcRev) : null;
+        return true;
+    };
+    // The engine needs the editor's whole text again: one full push, however
+    // many answers ask for it.
+    const resyncSoon = createMicrotaskTask(() => {
+        if (!active)
             return;
-        pushing = true;
-        let attemptedSnapshot = null;
-        try {
-            // Single-flight latest-wins queue: while LuaLaTeX is working, new
-            // keystrokes replace the one pending snapshot instead of building an
-            // unbounded FIFO of already-obsolete document states.
-            while (active && pendingPush && !fallbackBuildInProgress) {
-                const snapshot = pendingPush;
-                pendingPush = null;
-                attemptedSnapshot = snapshot;
-                if (usingPdf()) {
-                    const buildAtStart = buildViewVersion;
-                    const id = crypto.randomUUID();
-                    const editVersion = sourceEditVersion;
-                    runningPdf = { id, version: editVersion, superseded: false };
-                    let result;
-                    try {
-                        result = await ((_a = bridge.compilePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, { ...snapshot.payload, engine: compileEngine, requestId: id,
-                            ...(tryingRetainedPaper && recoveringEmptyPaper && { recoverIncompleteMath: true }) }));
-                    }
-                    catch (error) {
-                        result = { ok: false, error: error instanceof Error ? error.message : String(error) };
-                    }
-                    finally {
-                        runningPdf = null;
-                    }
-                    if (!active || snapshot.lifecycleVersion !== lifecycleVersion)
-                        continue;
-                    const busy = (result === null || result === void 0 ? void 0 : result.code) === "TDOM_BUILD_IN_PROGRESS" || (result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_BUSY";
-                    const ioFailure = !(result === null || result === void 0 ? void 0 : result.ok) && ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_IO_ERROR" || (!(result === null || result === void 0 ? void 0 : result.code) && Boolean(result === null || result === void 0 ? void 0 : result.error)));
-                    if (!busy && !ioFailure) {
-                        clearAcceptedExactInputs(snapshot);
-                        if (snapshot.pushVersion === latestPushVersion)
-                            pdfRetry = null;
-                    }
-                    // Display a finished revision of this paper even while its next
-                    // edit is queued. Waiting for typing to stop can hide every frame.
-                    if (snapshot.sessionKey === queuedSessionKey && buildAtStart === buildViewVersion && !fallbackBuildInProgress) {
-                        if ((result === null || result === void 0 ? void 0 : result.ok) && (result.data || result.url) && typeof result.generation === "number" && snapshot.target) {
-                            missingCommand = result.command ? { name: result.command, checkAfter: Date.now() + 5000 } : null;
-                            if (result.pendingBibliography && snapshot.pushVersion === latestPushVersion)
-                                sourceRefreshPending = true;
-                            tryingRetainedPaper = false;
-                            publishedFallback = true;
-                            liveSessionKey = snapshot.sessionKey;
-                            for (const group of getEditorGroups())
-                                group.viewer.showFallbackPreview(snapshot.target, (_b = result.data) !== null && _b !== void 0 ? _b : null, result.generation, result.url);
-                            void ((_c = bridge.showWindowPdf) === null || _c === void 0 ? void 0 : _c.call(bridge, result.generation));
-                            if (engineUrl) {
-                                engineUrl = null;
-                                distributeLive(null, ++liveGeneration);
-                            }
-                            offerFirstPaper(snapshot.sessionKey, snapshot.target);
-                            onRuntimeError(result.command
-                                ? uiText(`Install ${result.command} to update the bibliography.`, `参考文献の更新には ${result.command} が必要です。`)
-                                : result.warning || (result.pendingMathCloser
-                                    ? (result.pendingMathFile
-                                        ? uiText(`Close the formula in ${result.pendingMathFile} with ${result.pendingMathCloser}.`, `${result.pendingMathFile} の数式を ${result.pendingMathCloser} で閉じてください。`)
-                                        : uiText(`Close the formula with ${result.pendingMathCloser}.`, `数式の末尾に ${result.pendingMathCloser} を追加してください。`))
-                                    : result.missingDocumentEnd
-                                        ? uiText("Add \\end{document} to finish the manuscript.", "原稿の末尾に \\end{document} を追加してください。")
-                                        : null));
-                            if (recoveringEmptyPaper && !result.warning && !result.pendingMathCloser && !result.missingDocumentEnd && !result.emptyDocument && snapshot.pushVersion === latestPushVersion) {
-                                // Keep updating the PDF while a paper field owns keyboard focus.
-                                // The compile reply and the final keystroke can cross in IPC.
-                                if (((_d = result.editEpoch) !== null && _d !== void 0 ? _d : -1) >= editEpoch) {
-                                    editEpoch = (_e = result.editEpoch) !== null && _e !== void 0 ? _e : -1;
-                                    editingPaper = Boolean(result.editingPaper);
-                                }
-                                cleanPaper = { pushVersion: snapshot.pushVersion, editVersion };
-                                resumeCleanPaper();
-                            }
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && busy) {
-                            sourceRefreshPending = true;
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && (result === null || result === void 0 ? void 0 : result.code) === "TDOM_TEX_COMMAND_MISSING") {
-                            const tool = result.command || compileEngine;
-                            missingCommand = { name: tool, checkAfter: Date.now() + 5000 };
-                            onRuntimeError(uiText(`Install ${tool} to update the real-time preview.`, `プレビューの更新には ${tool} が必要です。`));
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && (result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_NO_PAGES") {
-                            onRuntimeError(uiText("TeX produced no pages. Add document content to see the preview.", "本文を入力するとプレビューにページが表示されます。"));
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && (result === null || result === void 0 ? void 0 : result.code) === "TDOM_TEX_ERROR") {
-                            // A failed trial on an already visible document must keep native
-                            // edits flowing. This revision has already been tried once.
-                            if (tryingRetainedPaper) {
-                                tryingRetainedPaper = false;
-                                recoveringEmptyPaper = false;
-                            }
-                            missingCommand = null;
-                            onRuntimeError(result.error || uiText("Correct the TeX error to update the preview.", "原稿の組版エラーを修正するとプレビューが更新されます。"));
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && (result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_SOURCE_LIMIT") {
-                            onRuntimeError(uiText("The preview can stage up to 500 files per update, including the root manuscript.", "ルート原稿と未保存のファイルを合わせて500件までプレビューに反映できます。"));
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && ioFailure) {
-                            missingCommand = null;
-                            if ((pdfRetry === null || pdfRetry === void 0 ? void 0 : pdfRetry.editVersion) !== editVersion)
-                                pdfRetry = { editVersion, at: Date.now() + 2000 };
-                            onRuntimeError((result === null || result === void 0 ? void 0 : result.error) || uiText("The preview could not finish typesetting.", "プレビューの組版を完了できませんでした。"));
-                        }
-                        else if (snapshot.pushVersion === latestPushVersion && (result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_TIMEOUT") {
-                            onRuntimeError(uiText("Typesetting the preview timed out.", "プレビューの組版が制限時間を超えました。"));
-                        }
-                    }
-                    if (snapshot.payload.clientEditAtEpochMs === latestInputAtEpochMs)
-                        latestInputAtEpochMs = 0;
-                    // If the trailing timer fired while the compiler was occupied,
-                    // the pending edit already waited its turn.
-                    if (pendingPush && !fallbackDrain.isScheduled())
-                        continue;
-                    break;
-                }
-                const result = await bridge.push(snapshot.payload);
-                if (!(result === null || result === void 0 ? void 0 : result.ok))
-                    throw new Error((result === null || result === void 0 ? void 0 : result.error) || "live preview push failed");
-                if (result.limited) {
-                    if (active && snapshot.lifecycleVersion === lifecycleVersion && snapshot.sessionKey === queuedSessionKey) {
-                        enterPageLimit(snapshot.sessionKey, result.pending === true);
-                        // Main is still reading what the chapter starts from: ask again.
-                        if (result.pending)
-                            retryLimited(snapshot.sessionKey);
-                    }
-                    attemptedSnapshot = null;
+        sourceRefreshPending = true;
+        pushCurrent();
+    });
+    const flushEdits = () => {
+        var _a, _b;
+        flushEditsSoon.cancel();
+        if (!pendingEdits.size || !(bridge === null || bridge === void 0 ? void 0 : bridge.edit))
+            return;
+        const edits = [];
+        for (const [path, entry] of pendingEdits) {
+            if (entry.closed)
+                edits.push({ path, closed: true });
+            else if (entry.full) {
+                if ((_b = (_a = entry.model).isDisposed) === null || _b === void 0 ? void 0 : _b.call(_a))
                     continue;
-                }
-                // Only the capture ids carried by this accepted request are retired.
-                // An older acknowledgement must never clear a newer edit of same bytes.
-                clearAcceptedExactInputs(snapshot);
-                // The URL opens the live document stream, including subsequent edits.
-                // Mount it on the first accepted revision even if typing has queued another.
-                const acceptedCurrentDocument = active &&
-                    snapshot.lifecycleVersion === lifecycleVersion &&
-                    snapshot.sessionKey === queuedSessionKey;
-                // The engine accepted a source that differs from the Build's. A newer
-                // queued push (such as the overlay removal after autosave) only moves
-                // it further, so an accepted release need not be the latest push.
-                const releasesBuild = acceptedCurrentDocument &&
-                    buildOwnsView && snapshot.releaseBuildView === buildViewVersion;
-                if (releasesBuild) {
-                    builtSnapshot = null;
-                    buildOwnsView = false;
-                    liveExpectedSrcRev = Number.isInteger(result.srcRev) ? Number(result.srcRev) : null;
-                }
-                if (result.url && acceptedCurrentDocument) {
-                    onRuntimeError(null);
-                    // a push that follows a length limit starts the engine itself
-                    engineStarted = true;
-                    if (Number.isInteger(result.srcRev)) {
-                        nativeSourceRev = Number(result.srcRev);
-                        if (publishedFallback && !engineUrl)
-                            liveExpectedSrcRev = nativeSourceRev;
-                    }
-                    if (snapshot.payload.fresh || engineUrl !== result.url || !engineUrl)
-                        liveGeneration += 1;
-                    engineUrl = result.url;
-                    liveSessionKey = snapshot.sessionKey;
-                    liveTarget = snapshot.target;
-                    distributeLive(engineUrl, liveGeneration);
-                    offerFirstPaper(snapshot.sessionKey, snapshot.target);
-                }
-                else if (releasesBuild && engineUrl) {
-                    distributeLive(engineUrl, liveGeneration);
-                }
-                if (snapshot.payload.clientEditAtEpochMs === latestInputAtEpochMs)
-                    latestInputAtEpochMs = 0;
-                attemptedSnapshot = null;
+                edits.push({ path, full: entry.model.getValue() });
+                synced.add(path);
             }
+            else
+                edits.push({ path, changes: entry.changes });
+        }
+        pendingEdits.clear();
+        if (!edits.length)
+            return;
+        const sentSync = sync;
+        const sentLifecycle = lifecycleVersion;
+        // The first change after a Build lets Live take the paper back.
+        const releaseBuildView = buildOwnsView && builtSnapshot ? buildViewVersion : null;
+        void bridge.edit({ sync: sentSync, edits, clientEditAtEpochMs: latestInputAtEpochMs || undefined }).then((answer) => {
+            if (!active || sentLifecycle !== lifecycleVersion || sentSync !== sync)
+                return;
+            if (!(answer === null || answer === void 0 ? void 0 : answer.ok)) {
+                if (answer === null || answer === void 0 ? void 0 : answer.resync)
+                    resyncSoon();
+                return;
+            }
+            if (releaseBuildFor(releaseBuildView, answer.srcRev) && engineUrl)
+                distributeLive(engineUrl, liveGeneration);
+        }, (error) => {
+            console.warn("[live-preview]", error instanceof Error ? error.message : String(error));
+            if (active && sentSync === sync)
+                resyncSoon();
+        });
+    };
+    const flushEditsSoon = createMicrotaskTask(flushEdits);
+    const recordEdit = (model, path, event) => {
+        var _a;
+        let entry = pendingEdits.get(path);
+        if (!entry || entry.closed) {
+            entry = { model, changes: [], full: !synced.has(path), closed: false };
+            pendingEdits.set(path, entry);
+        }
+        entry.model = model;
+        if (entry.full)
+            return;
+        // A flush or an EOL change replaces the text without saying where.
+        if (event.isFlush || !((_a = event.changes) === null || _a === void 0 ? void 0 : _a.length)) {
+            entry.full = true;
+            entry.changes = [];
+            return;
+        }
+        for (const change of event.changes) {
+            entry.changes.push({ offset: change.rangeOffset, length: change.rangeLength, text: change.text });
+        }
+    };
+    const onModelContent = (model, event) => {
+        forgetStandalone(model, event);
+        if (!active)
+            return;
+        const path = getEditorModelPath(model);
+        if (!path || !PROJECT_SOURCE_RE.test(path))
+            return;
+        sourceEditVersion += 1;
+        latestInputAtEpochMs = Date.now();
+        if (usingPdf()) {
+            pushSoon();
+            return;
+        }
+        // Before the first push the engine has no document; that push reads this text.
+        if (!sync || !queuedSessionKey || limitedSessionKey)
+            return;
+        recordEdit(model, path, event);
+        // The editor lays out and paints the keystroke before its call
+        // returns (6 ms measured). Plain typing does not wait for that; any
+        // other change goes out when the call returns, with whatever the
+        // editor adds to it.
+        if (isPlainTypedChange(event))
+            flushEdits();
+        else
+            flushEditsSoon();
+    };
+    const onModelDisposed = (model) => {
+        if (!active || usingPdf() || !sync || !queuedSessionKey)
+            return;
+        const path = getEditorModelPath(model);
+        if (!path || !PROJECT_SOURCE_RE.test(path))
+            return;
+        // The engine reads the file from disk again (an unsaved buffer that was
+        // closed is gone with it).
+        synced.delete(path);
+        pendingEdits.set(path, { model, changes: [], full: false, closed: true });
+        flushEditsSoon();
+    };
+    let modelsWatched = false;
+    const watchModels = () => {
+        var _a, _b, _c, _d;
+        if (modelsWatched)
+            return;
+        const api = (_a = getMonacoApi()) === null || _a === void 0 ? void 0 : _a.editor;
+        if (!(api === null || api === void 0 ? void 0 : api.onDidCreateModel))
+            return;
+        modelsWatched = true;
+        const watch = (model) => {
+            var _a;
+            (_a = model.onDidChangeContent) === null || _a === void 0 ? void 0 : _a.call(model, (event) => onModelContent(model, event));
+        };
+        for (const model of (_c = (_b = api.getModels) === null || _b === void 0 ? void 0 : _b.call(api)) !== null && _c !== void 0 ? _c : [])
+            watch(model);
+        api.onDidCreateModel(watch);
+        (_d = api.onWillDisposeModel) === null || _d === void 0 ? void 0 : _d.call(api, onModelDisposed);
+    };
+    // One full push: the snapshot goes now, in order with the edits around it.
+    const sendPush = async (snapshot, releaseBuildView) => {
+        if (!(bridge === null || bridge === void 0 ? void 0 : bridge.push))
+            return;
+        sync += 1;
+        const pushSync = sync;
+        // The snapshot holds every change made so far: what is queued is in it,
+        // and the files it sent whole are the ones the engine now has from the editor.
+        synced = new Set(snapshot.buffers.keys());
+        for (const [path, entry] of pendingEdits) {
+            if (synced.has(path))
+                pendingEdits.delete(path);
+            else if (!entry.closed) {
+                entry.full = true;
+                entry.changes = [];
+            }
+        }
+        const pushVersion = ++latestPushVersion;
+        const pushLifecycle = lifecycleVersion;
+        let result = null;
+        let failure = null;
+        try {
+            result = await bridge.push({ ...snapshot.payload, sync: pushSync });
+            if (!(result === null || result === void 0 ? void 0 : result.ok))
+                failure = (result === null || result === void 0 ? void 0 : result.error) || "live preview push failed";
         }
         catch (error) {
-            const failureIsCurrent = Boolean(attemptedSnapshot &&
-                active &&
-                attemptedSnapshot.lifecycleVersion === lifecycleVersion &&
-                attemptedSnapshot.pushVersion === latestPushVersion);
-            if (failureIsCurrent) {
-                pendingPush = null;
-                // Let the 200ms truth poll retry a fresh open instead of diffing
-                // against a source the engine may not have accepted.
-                queuedSessionKey = null;
-                queuedBuffers.clear();
-            }
-            const message = error instanceof Error ? error.message : String(error);
-            // A push can reject after Live was switched off, after a newer edit, or
-            // after the editor changed projects. Never let that obsolete failure
-            // discard the new pending snapshot.
-            if (failureIsCurrent)
-                showLiveError(message);
-            console.warn("[live-preview]", message);
+            failure = error instanceof Error ? error.message : String(error);
         }
-        finally {
-            pushing = false;
-            if (active && pendingPush && !usingPdf())
-                void drainPushes();
+        const current = active && pushLifecycle === lifecycleVersion && snapshot.sessionKey === queuedSessionKey;
+        if (failure !== null) {
+            console.warn("[live-preview]", failure);
+            if (!current || pushVersion !== latestPushVersion)
+                return;
+            // The engine could not take this document. Ask again later rather
+            // than on every poll; a change on disk or a resync asks at once.
+            pushFailures += 1;
+            pushRetryAfter = Date.now() + Math.min(30000, 1000 * 2 ** (pushFailures - 1));
+            queuedSessionKey = null;
+            showLiveError(failure);
+            return;
+        }
+        if (!current || !result)
+            return;
+        pushFailures = 0;
+        pushRetryAfter = 0;
+        if (result.limited) {
+            enterPageLimit(snapshot.sessionKey, result.pending === true);
+            // Main is still reading what the chapter starts from: ask again.
+            if (result.pending)
+                retryLimited(snapshot.sessionKey);
+            return;
+        }
+        if (pushSync === sync)
+            windowed = result.windowed === true;
+        // The engine accepted a source that differs from the Build's. A newer
+        // push only moves it further, so an accepted release need not be the latest.
+        const releasesBuild = releaseBuildFor(releaseBuildView, result.srcRev);
+        if (result.url) {
+            onRuntimeError(null);
+            if (publishedFallback && !engineUrl && Number.isInteger(result.srcRev))
+                liveExpectedSrcRev = Number(result.srcRev);
+            // The URL opens the live document stream, including subsequent edits.
+            if (engineUrl !== result.url || liveSessionKey !== snapshot.sessionKey)
+                liveGeneration += 1;
+            engineUrl = result.url;
+            liveSessionKey = snapshot.sessionKey;
+            liveTarget = snapshot.target;
+            distributeLive(engineUrl, liveGeneration);
+            offerFirstPaper(snapshot.sessionKey, snapshot.target);
+        }
+        else if (releasesBuild && engineUrl) {
+            distributeLive(engineUrl, liveGeneration);
         }
     };
-    const fallbackDrain = createDebouncedTask(() => { void drainPushes(); }, 850, 2500);
-    const pushCurrent = (settledDiskChange = false) => {
+    // ---- the whole-document compile (pdfLaTeX/XeLaTeX/upLaTeX, past the Live length)
+    const drainPdf = async () => {
         var _a, _b;
+        if (compilingPdf || !(bridge === null || bridge === void 0 ? void 0 : bridge.compilePdf) || fallbackBuildInProgress)
+            return;
+        compilingPdf = true;
+        try {
+            while (active && pdfWanted && usingPdf() && !fallbackBuildInProgress) {
+                pdfWanted = false;
+                const snapshot = currentSnapshot();
+                if (!snapshot)
+                    break;
+                const pushVersion = ++latestPushVersion;
+                const pushLifecycle = lifecycleVersion;
+                const buildAtStart = buildViewVersion;
+                const id = crypto.randomUUID();
+                const editVersion = sourceEditVersion;
+                queuedEditVersion = editVersion;
+                runningPdf = { id, version: editVersion, superseded: false };
+                let result;
+                try {
+                    result = await bridge.compilePdf({ ...snapshot.payload, engine: compileEngine, requestId: id });
+                }
+                catch (error) {
+                    result = { ok: false, error: error instanceof Error ? error.message : String(error) };
+                }
+                finally {
+                    runningPdf = null;
+                }
+                if (!active || pushLifecycle !== lifecycleVersion)
+                    continue;
+                const busy = (result === null || result === void 0 ? void 0 : result.code) === "TDOM_BUILD_IN_PROGRESS" || (result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_BUSY";
+                const ioFailure = !(result === null || result === void 0 ? void 0 : result.ok) && ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_IO_ERROR" || (!(result === null || result === void 0 ? void 0 : result.code) && Boolean(result === null || result === void 0 ? void 0 : result.error)));
+                if (!busy && !ioFailure && pushVersion === latestPushVersion)
+                    pdfRetry = null;
+                // Display a finished revision of this paper even while its next
+                // edit is queued. Waiting for typing to stop can hide every frame.
+                if (snapshot.sessionKey !== queuedSessionKey || buildAtStart !== buildViewVersion || fallbackBuildInProgress)
+                    continue;
+                if ((result === null || result === void 0 ? void 0 : result.ok) && (result.data || result.url) && typeof result.generation === "number" && snapshot.target) {
+                    missingCommand = result.command ? { name: result.command, checkAfter: Date.now() + 5000 } : null;
+                    if (result.pendingBibliography && pushVersion === latestPushVersion)
+                        sourceRefreshPending = true;
+                    publishedFallback = true;
+                    liveSessionKey = snapshot.sessionKey;
+                    for (const group of getEditorGroups())
+                        group.viewer.showFallbackPreview(snapshot.target, (_a = result.data) !== null && _a !== void 0 ? _a : null, result.generation, result.url);
+                    void ((_b = bridge.showWindowPdf) === null || _b === void 0 ? void 0 : _b.call(bridge, result.generation));
+                    if (engineUrl) {
+                        engineUrl = null;
+                        distributeLive(null, ++liveGeneration);
+                    }
+                    offerFirstPaper(snapshot.sessionKey, snapshot.target);
+                    onRuntimeError(result.command
+                        ? uiText(`Install ${result.command} to update the bibliography.`, `参考文献の更新には ${result.command} が必要です。`)
+                        : result.warning || (result.pendingMathCloser
+                            ? (result.pendingMathFile
+                                ? uiText(`Close the formula in ${result.pendingMathFile} with ${result.pendingMathCloser}.`, `${result.pendingMathFile} の数式を ${result.pendingMathCloser} で閉じてください。`)
+                                : uiText(`Close the formula with ${result.pendingMathCloser}.`, `数式の末尾に ${result.pendingMathCloser} を追加してください。`))
+                            : result.missingDocumentEnd
+                                ? uiText("Add \\end{document} to finish the manuscript.", "原稿の末尾に \\end{document} を追加してください。")
+                                : null));
+                }
+                else if (pushVersion !== latestPushVersion) {
+                    continue;
+                }
+                else if (busy) {
+                    sourceRefreshPending = true;
+                }
+                else if ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_TEX_COMMAND_MISSING") {
+                    showMissingCommand(result.command || compileEngine);
+                }
+                else if ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_NO_PAGES") {
+                    onRuntimeError(uiText("TeX produced no pages. Add document content to see the preview.", "本文を入力するとプレビューにページが表示されます。"));
+                }
+                else if ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_TEX_ERROR") {
+                    missingCommand = null;
+                    onRuntimeError(result.error || uiText("Correct the TeX error to update the preview.", "原稿の組版エラーを修正するとプレビューが更新されます。"));
+                }
+                else if ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_SOURCE_LIMIT") {
+                    onRuntimeError(uiText("The preview can stage up to 500 files per update, including the root manuscript.", "ルート原稿と未保存のファイルを合わせて500件までプレビューに反映できます。"));
+                }
+                else if (ioFailure) {
+                    missingCommand = null;
+                    if ((pdfRetry === null || pdfRetry === void 0 ? void 0 : pdfRetry.editVersion) !== editVersion)
+                        pdfRetry = { editVersion, at: Date.now() + 2000 };
+                    onRuntimeError((result === null || result === void 0 ? void 0 : result.error) || uiText("The preview could not finish typesetting.", "プレビューの組版を完了できませんでした。"));
+                }
+                else if ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_PREVIEW_TIMEOUT") {
+                    onRuntimeError(uiText("Typesetting the preview timed out.", "プレビューの組版が制限時間を超えました。"));
+                }
+            }
+        }
+        finally {
+            compilingPdf = false;
+        }
+    };
+    // ---- deciding what to send -------------------------------------------
+    const pushCurrent = () => {
+        var _a, _b, _c, _d;
+        // Only a start in flight (or backing off) holds the push: a document past
+        // the Live length compiles with the engine stopped, and asking main again
+        // for it (a Build, a chapter it was still reading) is a push main answers
+        // without starting an engine just to ask.
         if (!active || !(bridge === null || bridge === void 0 ? void 0 : bridge.push) || (!engineStarted && (starting || Date.now() < retryStartAfter)))
             return;
-        const snapshot = currentSnapshot();
-        if (!snapshot)
+        const session = currentSession();
+        if (!session)
             return;
-        if (limitedSessionKey === snapshot.sessionKey && !usingPdf()) {
-            pendingExactInputs.clear();
-            latestInputAtEpochMs = 0;
+        if (limitedSessionKey === session.sessionKey && !usingPdf())
             return;
+        retireObsoleteSession(session.sessionKey);
+        const sessionChanged = session.sessionKey !== queuedSessionKey;
+        if (usingPdf()) {
+            if (!sessionChanged && !sourceRefreshPending && queuedEditVersion === sourceEditVersion)
+                return;
+        }
+        else {
+            // A tab switch is no change to the document, except in a window, which
+            // keeps the chapter in front live.
+            const windowMoved = windowed && ((_a = session.current) === null || _a === void 0 ? void 0 : _a.path) !== queuedActivePath;
+            if (!sessionChanged && !sourceRefreshPending && !windowMoved)
+                return;
+            // After a failure the same document is asked for again only later.
+            if (sessionChanged && Date.now() < pushRetryAfter && !sourceRefreshPending)
+                return;
         }
         // A Build keeps the paper until the engine accepts a source that differs
         // from the one it typeset; that push carries the release.
         const changedSinceBuild = Boolean(builtSnapshot) && (sourceRefreshPending ||
-            snapshot.sessionKey !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.sessionKey) || sourceEditVersion !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.editVersion));
-        retireObsoleteSession(snapshot.sessionKey);
-        if (!sourceRefreshPending && matchesQueuedSource(snapshot)) {
-            // With no queued or in-flight request, queuedBuffers is the last source
-            // the bridge accepted. A new capture of those same bytes is already live.
-            if (!pushing && !pendingPush && !pdfRetry)
-                clearAcceptedExactInputs(snapshot, true);
-            return;
+            session.sessionKey !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.sessionKey) || sourceEditVersion !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.editVersion));
+        if (session.target && firstPaperSession !== session.sessionKey && (hasSavedPaper === null || hasSavedPaper === void 0 ? void 0 : hasSavedPaper(session.target))) {
+            offerFirstPaper(session.sessionKey, session.target);
         }
-        if (snapshot.target && firstPaperSession !== snapshot.sessionKey && (hasSavedPaper === null || hasSavedPaper === void 0 ? void 0 : hasSavedPaper(snapshot.target))) {
-            offerFirstPaper(snapshot.sessionKey, snapshot.target);
-        }
-        queuedSessionKey = snapshot.sessionKey;
-        // For long books, main selects the chapter by the active path even when
-        // both tabs are clean and the root and dirty buffers are identical.
-        queuedActivePath = snapshot.payload.activePath;
+        queuedSessionKey = session.sessionKey;
+        // For long books, main selects the chapter by the active path.
+        queuedActivePath = (_b = session.current) === null || _b === void 0 ? void 0 : _b.path;
         queuedDefault = getRootFile();
-        queuedLastBuild = (_a = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _a !== void 0 ? _a : null;
-        queuedBuffers = new Map(snapshot.buffers);
+        queuedLastBuild = (_c = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _c !== void 0 ? _c : null;
         sourceRefreshPending = false;
-        pendingPush = {
-            ...snapshot,
-            pushVersion: ++latestPushVersion,
-            lifecycleVersion,
-            releaseBuildView: changedSinceBuild ? buildViewVersion : null,
-        };
+        const releaseBuildView = changedSinceBuild ? buildViewVersion : null;
         if (usingPdf()) {
+            pdfWanted = true;
+            // Newer text stops the run in progress; the newest starts at once.
             if (runningPdf && !runningPdf.superseded && runningPdf.version !== sourceEditVersion) {
                 runningPdf.superseded = true;
-                void ((_b = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _b === void 0 ? void 0 : _b.call(bridge, runningPdf.id, false));
+                void ((_d = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _d === void 0 ? void 0 : _d.call(bridge, runningPdf.id));
             }
-            // Opening a document and a settled filesystem notification have no
-            // typing burst to wait for. Keep the trailing debounce for keystrokes.
-            if (!pushing && !fallbackBuildInProgress && (snapshot.payload.fresh || settledDiskChange)) {
-                fallbackDrain.cancel();
-                void drainPushes();
-            }
-            else
-                fallbackDrain();
+            void drainPdf();
+            return;
         }
-        else
-            void drainPushes();
+        const snapshot = currentSnapshot();
+        if (!snapshot || snapshot.sessionKey !== session.sessionKey) {
+            queuedSessionKey = null;
+            return;
+        }
+        void sendPush(snapshot, releaseBuildView);
     };
-    // Coalesce same-task paste, multi-cursor and programmatic companion edits.
-    // The single-flight latest-wins queue above is the only engine back-pressure.
-    const debouncedPush = createDebouncedTask(pushCurrent, TYPING_PUSH_DELAY_MS, TYPING_PUSH_MAX_WAIT_MS);
-    // A keystroke in the editor: out as soon as the editor's own call returns.
-    const typedPush = createMicrotaskTask(pushCurrent);
+    const pushSoon = createMicrotaskTask(pushCurrent);
     const bindActiveEditor = () => {
-        var _a, _b, _c, _d, _e, _f;
+        var _a, _b;
         if (!active)
             return;
-        const current = currentProjectSource();
-        const nextEditor = (_a = current === null || current === void 0 ? void 0 : current.editor) !== null && _a !== void 0 ? _a : null;
-        const nextPath = (_b = current === null || current === void 0 ? void 0 : current.path) !== null && _b !== void 0 ? _b : null;
-        if (nextEditor === boundEditor && nextPath === boundPath)
+        const nextEditor = (_b = (_a = currentProjectSource()) === null || _a === void 0 ? void 0 : _a.editor) !== null && _b !== void 0 ? _b : null;
+        if (nextEditor === boundEditor)
             return;
-        disposable === null || disposable === void 0 ? void 0 : disposable.dispose();
-        compositionDisposable === null || compositionDisposable === void 0 ? void 0 : compositionDisposable.dispose();
-        compositionDisposable = null;
         cursorDisposable === null || cursorDisposable === void 0 ? void 0 : cursorDisposable.dispose();
-        disposable = null;
         cursorDisposable = null;
         boundEditor = nextEditor;
-        boundPath = nextPath;
-        if (boundEditor === null || boundEditor === void 0 ? void 0 : boundEditor.onDidChangeModelContent) {
-            const eventEditor = boundEditor;
-            const eventPath = boundPath;
-            const eventModel = (_d = (_c = eventEditor.getModel) === null || _c === void 0 ? void 0 : _c.call(eventEditor)) !== null && _d !== void 0 ? _d : null;
-            let compositionChanged = false;
-            const recordChange = (event) => {
-                var _a, _b;
-                sourceEditVersion += 1;
-                const editedAtEpochMs = Date.now();
-                latestInputAtEpochMs = editedAtEpochMs;
-                const currentModel = (_b = (_a = eventEditor.getModel) === null || _a === void 0 ? void 0 : _a.call(eventEditor)) !== null && _b !== void 0 ? _b : null;
-                const modelPath = editorModelPath(eventEditor);
-                // The listener belongs to the editor, not to the model. A tab/search
-                // navigation can replace its model before the 200ms binding poll.
-                // Prefer the model URI; only use the bound path when the original
-                // URI-less model is still installed.
-                const exactPath = modelPath !== null && modelPath !== void 0 ? modelPath : (currentModel === eventModel ? eventPath : null);
-                captureExactInput(exactPath, eventEditor, editedAtEpochMs);
-                // The editor lays out and paints the keystroke before its call
-                // returns (6 ms measured). Plain typing does not wait for that; any
-                // other change goes out when the call returns, with whatever the
-                // editor adds to it.
-                if (isPlainTypedChange(event)) {
-                    typedPush.cancel();
-                    pushCurrent();
-                }
-                else
-                    typedPush();
-            };
-            disposable = eventEditor.onDidChangeModelContent((event) => {
-                var _a;
-                const model = (_a = eventEditor.getModel) === null || _a === void 0 ? void 0 : _a.call(eventEditor);
-                if ((current === null || current === void 0 ? void 0 : current.group.isComposing) || (model && getEditorGroups().some(group => { var _a; return group.isComposing && ((_a = group.compositionBaseline) === null || _a === void 0 ? void 0 : _a.model) === model; }))) {
-                    compositionChanged = true;
-                    return;
-                }
-                recordChange(event);
-            });
-            compositionDisposable = (_f = (_e = eventEditor.onDidCompositionEnd) === null || _e === void 0 ? void 0 : _e.call(eventEditor, () => {
-                if (compositionChanged) {
-                    compositionChanged = false;
-                    recordChange();
-                }
-                else
-                    typedPush();
-            })) !== null && _f !== void 0 ? _f : null;
-        }
         if (boundEditor === null || boundEditor === void 0 ? void 0 : boundEditor.onDidChangeCursorPosition) {
             cursorDisposable = boundEditor.onDidChangeCursorPosition(debouncedFocus);
         }
-        debouncedPush();
         debouncedFocus();
     };
     const start = async () => {
-        if (!(bridge === null || bridge === void 0 ? void 0 : bridge.start) || starting || Date.now() < retryStartAfter || !currentSnapshot())
+        if (!(bridge === null || bridge === void 0 ? void 0 : bridge.start) || starting || Date.now() < retryStartAfter || !currentSession())
             return;
         const startLifecycleVersion = lifecycleVersion;
         const request = {};
         starting = request;
+        const failed = (message) => {
+            startFailures += 1;
+            retryStartAfter = Date.now() + Math.min(60000, 2000 * 2 ** (startFailures - 1));
+            showLiveError(message);
+        };
         try {
             const result = await bridge.start(compileEngine);
             if (!active || startLifecycleVersion !== lifecycleVersion)
                 return;
+            if ((result === null || result === void 0 ? void 0 : result.code) === "TDOM_TEX_COMMAND_MISSING" && result.command) {
+                // Started again as soon as the command is installed (checkHealth).
+                retryStartAfter = Number.POSITIVE_INFINITY;
+                showMissingCommand(result.command);
+                return;
+            }
             if (!(result === null || result === void 0 ? void 0 : result.ok) || (!result.url && !result.fallback)) {
-                retryStartAfter = Date.now() + 5000;
-                showLiveError((result === null || result === void 0 ? void 0 : result.error) || "");
+                failed((result === null || result === void 0 ? void 0 : result.error) || "");
                 return;
             }
             fallback = result.fallback === true;
             engineStarted = true;
+            engineKept = true;
+            startFailures = 0;
+            missingCommand = null;
             onRuntimeError(null);
-            // Do not expose the engine's tiny boot sample. The first successful
-            // project push below returns the same URL and reveals the viewer only
-            // after the configured root document is actually open.
             bindActiveEditor();
-            debouncedPush();
+            // Same document as the engine already holds (a return from AI mode or
+            // a restore): main sends it into the engine's stream, no reopen.
+            sourceRefreshPending = true;
+            pushCurrent();
         }
         catch (error) {
             if (active && startLifecycleVersion === lifecycleVersion) {
-                retryStartAfter = Date.now() + 5000;
-                showLiveError(error instanceof Error ? error.message : String(error));
+                failed(error instanceof Error ? error.message : String(error));
             }
         }
         finally {
@@ -957,8 +949,14 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
                 starting = null;
         }
     };
+    // Stop driving the engine. Unless the preview is switched off, the engine
+    // keeps its document: AI mode and a history restore come back to it
+    // without opening it again.
     const suspend = () => {
+        var _a;
         retireFirstPaper(false);
+        if (runningPdf)
+            void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, runningPdf.id));
         modelTexts = new WeakMap();
         if (usingPdf() || publishedFallback)
             clearFallbackPaper();
@@ -967,43 +965,38 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         missingCommand = null;
         fallbackBuildInProgress = false;
         retryStartAfter = 0;
+        startFailures = 0;
+        pushRetryAfter = 0;
+        pushFailures = 0;
         starting = null;
-        fallbackDrain.cancel();
+        pdfWanted = false;
         onRuntimeError(null);
         builtSnapshot = null;
         buildStartEditVersion = null;
         lifecycleVersion += 1;
         latestPushVersion += 1;
-        debouncedPush.cancel();
-        typedPush.cancel();
+        pushSoon.cancel();
+        resyncSoon.cancel();
         debouncedFocus.cancel();
-        disposable === null || disposable === void 0 ? void 0 : disposable.dispose();
-        compositionDisposable === null || compositionDisposable === void 0 ? void 0 : compositionDisposable.dispose();
-        compositionDisposable = null;
         cursorDisposable === null || cursorDisposable === void 0 ? void 0 : cursorDisposable.dispose();
-        disposable = null;
         cursorDisposable = null;
         boundEditor = null;
-        boundPath = null;
         queuedSessionKey = null;
-        queuedBuffers.clear();
-        pendingExactInputs.clear();
+        queuedEditVersion = -1;
+        resetEdits();
+        sync += 1;
+        windowed = false;
         sourceRefreshPending = false;
-        pendingPush = null;
         engineStarted = false;
         engineUrl = null;
         liveSessionKey = null;
         limitedSessionKey = null;
-        recoveringEmptyPaper = false;
-        nativeSourceRev = null;
-        emptyPaperErrorRev = null;
         buildOwnsView = false;
         liveExpectedSrcRev = null;
         liveGeneration += 1;
         distributeLive(null);
     };
     const applyActive = (next) => {
-        var _a;
         if (active === next)
             return;
         active = next;
@@ -1015,12 +1008,12 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         else {
             stopPolling();
             suspend();
-            void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.stop) === null || _a === void 0 ? void 0 : _a.call(bridge));
         }
     };
     let historyBlocked = false;
     const refresh = () => {
-        var _a;
+        var _a, _b;
+        watchModels();
         const setting = getCompileEngine();
         const nextEngine = ["xelatex", "pdflatex", "uplatex"].includes(setting) ? setting : "lualatex";
         if (compileEngine !== nextEngine) {
@@ -1031,47 +1024,53 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             lifecycleVersion += 1;
             latestPushVersion += 1;
             if (runningPdf)
-                void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, runningPdf.id, true));
-            pendingPush = null;
+                void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, runningPdf.id));
+            pdfWanted = false;
             queuedSessionKey = null;
             limitedSessionKey = null;
+            resetEdits();
             sourceRefreshPending = true;
             engineStarted = false;
+            // The start that follows says which path the new typesetter takes;
+            // until it answers, neither path sends (a whole-document compile
+            // here was run twice: once now, once more on the answer).
+            fallback = false;
             starting = null;
             retryStartAfter = 0;
         }
-        applyActive(!historyBlocked && editorSettings.isEnabled("preview.realtime") && getAppMode() === "code");
-        if (active && limitedSessionKey) {
-            const snapshot = currentSnapshot();
-            if (!snapshot)
+        const enabled = editorSettings.isEnabled("preview.realtime");
+        applyActive(enabled && !historyBlocked && getAppMode() === "code");
+        if (!enabled && engineKept) {
+            engineKept = false;
+            void ((_b = bridge === null || bridge === void 0 ? void 0 : bridge.stop) === null || _b === void 0 ? void 0 : _b.call(bridge));
+        }
+        if (!active) {
+            distributeLive(null);
+            return;
+        }
+        const session = currentSession();
+        if (limitedSessionKey) {
+            if (!session)
                 return;
-            if (snapshot.sessionKey !== limitedSessionKey) {
-                retireObsoleteSession(snapshot.sessionKey);
+            if (session.sessionKey !== limitedSessionKey) {
+                retireObsoleteSession(session.sessionKey);
                 limitedSessionKey = null;
             }
             else if (!usingPdf())
                 return;
         }
-        if (active) {
-            if (!engineStarted && !starting && !limitedSessionKey)
-                void start();
-            bindActiveEditor();
-            // A workspace switch can reuse the same Monaco editor instance while
-            // swapping its model after currentFilePath changes. The editor binding
-            // alone then observes neither transition and the old project remains
-            // visible until the first typed character. Poll the actual path+buffer
-            // pair as the source of truth; pushCurrent is still a no-op when both
-            // match the last successful enqueue.
-            const snapshot = currentSnapshot();
-            if (snapshot)
-                retireObsoleteSession(snapshot.sessionKey);
-            if (snapshot && (sourceRefreshPending || !matchesQueuedSource(snapshot)))
-                debouncedPush();
-            if (engineUrl)
-                distributeLive(engineUrl);
-        }
-        else
-            distributeLive(null);
+        if (!engineStarted && !starting && !limitedSessionKey)
+            void start();
+        bindActiveEditor();
+        // A workspace switch can reuse the same Monaco editor instance while
+        // swapping its model after currentFilePath changes; a tab switch can
+        // select another document. The session key is the truth; pushCurrent
+        // sends nothing when it and the document's text are already there.
+        if (session)
+            retireObsoleteSession(session.sessionKey);
+        pushCurrent();
+        if (engineUrl)
+            distributeLive(engineUrl);
     };
     const refreshSource = (settledDiskChange = false) => {
         if (!active)
@@ -1080,9 +1079,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         sourceRefreshPending = true;
         latestInputAtEpochMs = Date.now();
         if (settledDiskChange)
-            pushCurrent(true);
+            pushCurrent();
         else
-            debouncedPush();
+            pushSoon();
     };
     // A Build is the one thing that can bring a limited document back under
     // the limit. Ask main again with the new paper; the answer either starts
@@ -1097,14 +1096,15 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
                 fallbackBuildInProgress = true;
                 buildViewVersion += 1;
                 latestPushVersion += 1;
-                fallbackDrain.cancel();
-                pendingPush = null;
+                pdfWanted = false;
             }
             else if (detail.state === "success") {
                 fallbackBuildInProgress = false;
                 clearFallbackPaper();
-                if (!limitedSessionKey && pendingPush)
-                    fallbackDrain();
+                if (!limitedSessionKey && queuedEditVersion !== sourceEditVersion) {
+                    sourceRefreshPending = true;
+                    pushCurrent();
+                }
             }
             else if (fallbackBuildInProgress) {
                 fallbackBuildInProgress = false;
@@ -1141,9 +1141,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
                 typeof group.currentFilePath === "string" &&
                 absolute(group.currentFilePath) === targetPdf);
             if (detail.previousPdf === true && !targetIsVisible && !buildOwnsView) {
-                const snapshot = currentSnapshot();
-                builtSnapshot = snapshot
-                    ? { sessionKey: snapshot.sessionKey, editVersion: sourceEditVersion }
+                const session = currentSession();
+                builtSnapshot = session
+                    ? { sessionKey: session.sessionKey, editVersion: sourceEditVersion }
                     : null;
                 buildOwnsView = Boolean(builtSnapshot);
                 if (buildOwnsView) {
@@ -1156,17 +1156,17 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
             return;
         }
         const sourceChanged = buildStartEditVersion !== null && buildStartEditVersion !== sourceEditVersion ||
-            getDirtyFileSnapshots(readModelText).some((snapshot) => snapshot.isDirty && PROJECT_SOURCE_RE.test(snapshot.path));
+            getDirtyFileSnapshots(() => "").some((snapshot) => snapshot.isDirty && PROJECT_SOURCE_RE.test(snapshot.path));
         buildStartEditVersion = null;
         if (detail.state !== "success")
             return;
         detail.sourceChanged = sourceChanged;
         // A completed Build owns the paper only while this exact source remains
         // current. The engine keeps its accepted source, document generation and
-        // warm checkpoints, so the next edit stays on /edit. Ownership travels
+        // warm checkpoints, so the next edit stays in its stream. Ownership travels
         // with the Live state: a PDF tab this Build has just opened applies it
         // once its viewer is ready, and late responses redistribute it unchanged.
-        const built = sourceChanged ? null : currentSnapshot();
+        const built = sourceChanged ? null : currentSession();
         builtSnapshot = built ? { sessionKey: built.sessionKey, editVersion: sourceEditVersion } : null;
         buildOwnsView = Boolean(builtSnapshot);
         if (buildOwnsView)
@@ -1174,14 +1174,16 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         liveExpectedSrcRev = null;
         if (engineUrl)
             distributeLive(engineUrl);
-        if (!buildOwnsView)
-            debouncedPush();
+        if (!buildOwnsView) {
+            sourceRefreshPending = true;
+            pushSoon();
+        }
     });
-    // History owns the writer barrier and main-process shutdown. Retire the
-    // renderer generation immediately so a late push cannot expose pre-restore
-    // pages while files and editor models are being synchronized.
+    // History owns the writer barrier while it restores files. The renderer
+    // stops sending at once so no edit of a buffer about to be replaced
+    // reaches the engine; the engine keeps its document for the return.
     const history = window.tex64History;
-    // Only the visible live preview needs to watch editor swaps and engine health.
+    // Only the visible live preview needs to watch editor swaps.
     let poll;
     let healthPoll;
     const stopPolling = () => {
@@ -1191,87 +1193,76 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         healthPoll = undefined;
     };
     let checkingHealth = false;
+    // Retries that wait on something outside the editor: a transient compile
+    // failure, or a TeX command the user is installing.
     const checkHealth = async () => {
-        if (!active || !engineStarted || checkingHealth)
+        if (!active || checkingHealth)
             return;
         if (usingPdf() && (pdfRetry === null || pdfRetry === void 0 ? void 0 : pdfRetry.at) != null && pdfRetry.editVersion === sourceEditVersion &&
-            Date.now() >= pdfRetry.at && !pushing && !pendingPush && !fallbackBuildInProgress) {
+            Date.now() >= pdfRetry.at && !compilingPdf && !fallbackBuildInProgress) {
             // Retry a transient file/launcher failure once. An unchanged permanent
             // failure must not keep starting TeX in the background.
             pdfRetry.at = null;
             sourceRefreshPending = true;
-            pushCurrent(true);
+            pushCurrent();
             return;
         }
         const missing = missingCommand;
-        if (missing && usingPdf()) {
-            if (Date.now() < missing.checkAfter || !(bridge === null || bridge === void 0 ? void 0 : bridge.commandAvailable) || fallbackBuildInProgress || pushing)
-                return;
-            missing.checkAfter = Date.now() + 5000;
-            checkingHealth = true;
-            try {
-                if (await bridge.commandAvailable(missing.name) && active && missingCommand === missing) {
-                    missingCommand = null;
-                    sourceRefreshPending = true;
-                    pushCurrent(true);
-                }
-            }
-            catch {
-                // A transient IPC failure leaves the missing-tool check scheduled.
-            }
-            finally {
-                checkingHealth = false;
-            }
+        if (!missing || Date.now() < missing.checkAfter || !(bridge === null || bridge === void 0 ? void 0 : bridge.commandAvailable) || fallbackBuildInProgress || compilingPdf)
             return;
-        }
-        if (fallback || !(bridge === null || bridge === void 0 ? void 0 : bridge.status))
-            return;
-        const healthLifecycleVersion = lifecycleVersion;
+        missing.checkAfter = Date.now() + 5000;
         checkingHealth = true;
         try {
-            const status = await bridge.status();
-            const current = active && healthLifecycleVersion === lifecycleVersion;
-            const limitedKey = queuedSessionKey !== null && queuedSessionKey !== void 0 ? queuedSessionKey : liveSessionKey;
-            if (current && (status === null || status === void 0 ? void 0 : status.pageLimited) && limitedKey) {
-                // main stopped the engine: the document grew past the length limit
-                enterPageLimit(limitedKey);
-            }
-            else if (current && (!(status === null || status === void 0 ? void 0 : status.running) || status.state !== "ready")) {
-                lifecycleVersion += 1;
-                latestPushVersion += 1;
-                engineStarted = false;
-                nativeSourceRev = null;
-                emptyPaperErrorRev = null;
-                // A restart is not a source change: a Build that still matches the
-                // source keeps the paper, and the recovered frame arrives held. An
-                // edit made meanwhile releases it through the accepted push as usual.
-                liveExpectedSrcRev = null;
-                // Keep the last painted paper through restart. The fresh push
-                // below advances its generation, even if the port is reused.
-                queuedSessionKey = null;
-                queuedBuffers.clear();
-                pendingPush = null;
-                void start();
+            if (await bridge.commandAvailable(missing.name) && active && missingCommand === missing) {
+                missingCommand = null;
+                onRuntimeError(null);
+                if (!engineStarted) {
+                    retryStartAfter = 0;
+                    void start();
+                }
+                else {
+                    sourceRefreshPending = true;
+                    pushCurrent();
+                }
             }
         }
         catch {
-            // A transient IPC failure is retried by the next low-frequency poll.
+            // A transient IPC failure leaves the missing-tool check scheduled.
         }
         finally {
             checkingHealth = false;
         }
     };
+    // The engine process ended without being asked to (main says so at once).
+    const unsubscribeEngineExit = (_a = bridge === null || bridge === void 0 ? void 0 : bridge.onEngineExited) === null || _a === void 0 ? void 0 : _a.call(bridge, (state) => {
+        if (!active || fallback || !engineStarted)
+            return;
+        const key = queuedSessionKey !== null && queuedSessionKey !== void 0 ? queuedSessionKey : liveSessionKey;
+        if ((state === null || state === void 0 ? void 0 : state.pageLimited) && key) {
+            // main stopped the engine: the document grew past the length limit
+            enterPageLimit(key);
+            return;
+        }
+        lifecycleVersion += 1;
+        latestPushVersion += 1;
+        engineStarted = false;
+        // A restart is not a source change: a Build that still matches the
+        // source keeps the paper, and the recovered frame arrives held. An
+        // edit made meanwhile releases it through the accepted push as usual.
+        liveExpectedSrcRev = null;
+        // Keep the last painted paper through restart. The new push advances
+        // its generation, even if the port is reused: the frame still holds the
+        // ended engine's revisions and would take every lower one of the new
+        // engine for an old one.
+        engineUrl = null;
+        queuedSessionKey = null;
+        resetEdits();
+        void start();
+    });
     const unsubscribeSettings = editorSettings.subscribe((change) => {
         if (change.kind !== "flag" || change.id !== "preview.realtime")
             return;
         refresh();
-    });
-    const unsubscribePaperEditing = (_a = bridge === null || bridge === void 0 ? void 0 : bridge.onPaperEditing) === null || _a === void 0 ? void 0 : _a.call(bridge, state => {
-        if (!active || queuedSessionKey !== `${state.workspaceRoot}\0${state.rootFile}` || state.editEpoch < editEpoch)
-            return;
-        editEpoch = state.editEpoch;
-        editingPaper = state.editingPaper;
-        resumeCleanPaper();
     });
     const unsubscribeInputs = (_b = bridge === null || bridge === void 0 ? void 0 : bridge.onInputsChanged) === null || _b === void 0 ? void 0 : _b.call(bridge, ({ workspaceRoot, rootFile }) => {
         if (!active || !usingPdf() || workspaceRoot !== getWorkspaceRoot() ||
@@ -1292,7 +1283,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         unsubscribeSettings === null || unsubscribeSettings === void 0 ? void 0 : unsubscribeSettings();
         unsubscribeHistory === null || unsubscribeHistory === void 0 ? void 0 : unsubscribeHistory();
         unsubscribeInputs === null || unsubscribeInputs === void 0 ? void 0 : unsubscribeInputs();
-        unsubscribePaperEditing === null || unsubscribePaperEditing === void 0 ? void 0 : unsubscribePaperEditing();
+        unsubscribeEngineExit === null || unsubscribeEngineExit === void 0 ? void 0 : unsubscribeEngineExit();
         stopPolling();
     }, { once: true });
     // Clear renderer state left by a reload before restoring the current
@@ -1304,25 +1295,14 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getAc
         return active && root !== null && root.replace(/\.tex$/i, ".pdf") === pdfPath;
     };
     const environmentInstalled = () => {
-        if (missingCommand) {
+        if (missingCommand)
             missingCommand.checkAfter = 0;
-            void checkHealth();
+        if (!engineStarted) {
+            retryStartAfter = 0;
+            startFailures = 0;
         }
+        void checkHealth();
+        refresh();
     };
-    const recoverEmptyPaper = (detail) => {
-        var _a;
-        const error = detail;
-        if (!active || !(bridge === null || bridge === void 0 ? void 0 : bridge.compilePdf) || usingPdf() || buildOwnsView || fallbackBuildInProgress ||
-            !engineUrl || !error || error.generation !== liveGeneration || error.url !== engineUrl ||
-            !Number.isInteger(error.srcRev) || error.srcRev !== nativeSourceRev || error.srcRev === emptyPaperErrorRev ||
-            !liveSessionKey || ((_a = currentSnapshot()) === null || _a === void 0 ? void 0 : _a.sessionKey) !== liveSessionKey)
-            return;
-        emptyPaperErrorRev = nativeSourceRev;
-        cleanPaper = null;
-        tryingRetainedPaper = error.retainedPaper === true;
-        recoveringEmptyPaper = true;
-        sourceRefreshPending = true;
-        pushCurrent(true);
-    };
-    return { isActive: () => active, isLivePaper, recoverEmptyPaper, refreshMode: refresh, refreshSource, environmentInstalled };
+    return { isActive: () => active, isLivePaper, refreshMode: refresh, refreshSource, environmentInstalled };
 };
