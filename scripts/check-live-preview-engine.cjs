@@ -82,7 +82,11 @@ async function main() {
       status = await getJson(`${started.url}/status`);
     }
     console.log(`settled: mode=${status.mode} structuredBootError=${JSON.stringify(status.structuredBootError)} canonical=${JSON.stringify(status.canonical && { id: status.canonical.id, error: status.canonical.error })}`);
-    if (status.mode !== "structured") failures.push(`engine mode is ${status.mode}`);
+    if (status.mode !== "structured") {
+      // why the engine gave up the resident layer (its own words)
+      const why = await getJson(`${started.url}/doc`).catch(() => null);
+      failures.push(`engine mode is ${status.mode}: ${JSON.stringify(why?.modeReasons ?? null)}`);
+    }
     if (status.structuredBootError) failures.push(`structured boot failed: ${JSON.stringify(status.structuredBootError)}`);
 
     const anchor = "Paragraph 7.";
