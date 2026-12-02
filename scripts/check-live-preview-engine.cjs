@@ -7,20 +7,50 @@
 // checkpoints and not by typesetting the whole document. Needs TeX Live's
 // lualatex, a synced engine (npm run tdom:sync) and the bundled Poppler
 // (npm run poppler:fetch). Node stands in for Electron.
+//
+// --packaged <resources dir>: run by the installed app's own executable
+// (ELECTRON_RUN_AS_NODE=1) inside its package, as the main process runs the
+// engine there. The service then comes from the package's app.asar, the
+// engine and Poppler from its app.asar.unpacked, and the work directory is
+// the app's user data folder. Also prints which processes Windows lists as
+// belonging to a package (scripts/windows-appx-engine-check.ps1 drives this).
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { TdomEngineService } = require("../electron/services/tdom-engine.cjs");
+const { execFileSync } = require("node:child_process");
+
+const packagedAt = process.argv.indexOf("--packaged");
+const packagedResources = packagedAt >= 0 ? path.resolve(process.argv[packagedAt + 1]) : null;
+const { TdomEngineService } = packagedResources
+  ? require(path.join(packagedResources, "app.asar", "electron", "services", "tdom-engine.cjs"))
+  : require("../electron/services/tdom-engine.cjs");
+
+// The processes Windows counts as part of a package, by image name.
+function packagedProcesses(names) {
+  try {
+    const rows = execFileSync("tasklist", ["/apps", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true }).split(/\r?\n/);
+    return rows.filter(row => names.some(name => row.toLowerCase().includes(name)));
+  } catch (error) {
+    return [`tasklist /apps failed: ${error.message}`];
+  }
+}
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const getJson = async url => (await fetch(url)).json();
 
 async function main() {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tex64-live-check-"));
+  // Packaged: the folder app.getPath("userData") names (Windows redirects a
+  // packaged app's writes there into the package's own LocalCache).
+  const userDataPath = packagedResources ? path.join(process.env.APPDATA, "TeX64") : path.join(scratch, "userData");
   const service = new TdomEngineService({
-    resourcesPath: path.join(__dirname, "..", "Resources"),
-    userDataPath: path.join(scratch, "userData"),
+    resourcesPath: packagedResources || path.join(__dirname, "..", "Resources"),
+    userDataPath,
   });
+  if (packagedResources) {
+    console.log(`packaged run: executable ${process.execPath}`);
+    console.log(`resources ${packagedResources}, user data ${userDataPath}`);
+  }
   const failures = [];
   try {
     const env = service.buildSpawnEnv();
@@ -66,6 +96,16 @@ async function main() {
       times.push(performance.now() - t0);
       if (answered?.ok === false) { failures.push(`edit failed: ${JSON.stringify(answered).slice(0, 300)}`); break; }
       await sleep(100);
+    }
+    if (packagedResources) {
+      // while the resident tree is alive: does Windows count it as the package's?
+      const listed = packagedProcesses(["lualatex", "luahbtex", "tex64"]);
+      console.log(`processes Windows lists under a package (tasklist /apps): ${listed.length}`);
+      for (const row of listed.slice(0, 12)) console.log(`  ${row}`);
+      if (!listed.some(row => /lualatex|luahbtex/i.test(row))) failures.push("the resident TeX processes are not listed as part of the package");
+      const marker = path.join(userDataPath, "tdom-work", "packaged-check.txt");
+      try { fs.writeFileSync(marker, String(process.pid)); console.log(`marker written through ${marker}`); }
+      catch (error) { failures.push(`could not write into the engine's work directory: ${error.message}`); }
     }
     const sorted = [...times].sort((a, b) => a - b);
     const after = await getJson(`${started.url}/status`);
