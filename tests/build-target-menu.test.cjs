@@ -108,6 +108,16 @@ const openPage = async (t, { width = 1280, height = 220, theme: mode = "dark", l
         const buildButton = document.getElementById("build-button");
         return { hidden: button.hidden, disabled: button.disabled, label: button.getAttribute("aria-label"), title: buildButton.title };
       },
+      buildButton: () => {
+        const button = document.getElementById("build-button");
+        const visible = (selector) => getComputedStyle(button.querySelector(selector)).display !== "none";
+        return { text: button.textContent.trim(), name: button.getAttribute("aria-label"), title: button.title,
+          width: Math.round(button.getBoundingClientRect().width), height: Math.round(button.getBoundingClientRect().height),
+          play: visible(".build-button-icon"), stop: visible(".build-button-stop"), spinner: visible(".build-button-spinner") };
+      },
+      lefts: () => Object.fromEntries([...document.querySelectorAll(".top-actions > button")]
+        .filter((button) => button.getBoundingClientRect().width > 0)
+        .map((button) => [button.id, Math.round(button.getBoundingClientRect().left)])),
       menu: () => [...document.querySelectorAll("#context-menu-panel .context-menu-item")].map((item) => ({
         label: item.textContent, checked: item.getAttribute("aria-checked"), focused: item === document.activeElement,
       })),
@@ -271,6 +281,46 @@ test("at the smallest window width the toolbar keeps one row and every button in
   }
 });
 
+test("Build is an icon: no word on it, its name and tooltip say what it does; while it runs, a stop icon (#146)", async (t) => {
+  for (const locale of ["en", "ja"]) {
+    const page = await openPage(t, { locale });
+    await page.evaluate((answer) => {
+      harness.set({ files: ["main.tex", "slides.tex", "notes.tex", "ch.tex"] });
+      harness.answer("ch.tex", answer);
+      harness.open("ch.tex");
+    }, three);
+    await settle(page);
+    const idle = await page.evaluate(() => harness.buildButton());
+    assert.equal(idle.text, "", `${locale}: no word`);
+    assert.equal(idle.name, locale === "ja" ? "ビルド" : "Build");
+    assert.equal(idle.title, locale === "ja" ? "ビルド対象: main.tex" : "Build target: main.tex");
+    assert.deepEqual([idle.play, idle.stop, idle.spinner], [true, false, false]);
+    // as tall as the tools beside it
+    const tool = await page.evaluate(() => Math.round(document.getElementById("format-button").getBoundingClientRect().height));
+    assert.equal(idle.height, tool);
+    await page.evaluate(() => harness.setBuildState("building"));
+    const busy = await page.evaluate(() => harness.buildButton());
+    assert.equal(busy.text, "");
+    assert.equal(busy.name, locale === "ja" ? "ビルドをキャンセル" : "Cancel build");
+    assert.equal(busy.title, busy.name);
+    assert.deepEqual([busy.play, busy.stop, busy.spinner], [false, true, true]);
+    assert.equal(busy.width, idle.width, "one width idle or busy");
+    await page.close();
+  }
+});
+
+test("the menu control appearing moves the toolbar by its own width at most", async (t) => {
+  const page = await openPage(t);
+  await page.evaluate(() => { harness.set({ files: ["main.tex", "ch.tex"] }); harness.answer("ch.tex", { current: "main.tex", candidates: ["main.tex"] }); harness.open("ch.tex"); });
+  await settle(page);
+  const before = await page.evaluate(() => harness.lefts());
+  await page.evaluate((answer) => { harness.answer("ch.tex", answer); harness.refresh(); }, three);
+  await settle(page);
+  const after = await page.evaluate(() => harness.lefts());
+  const control = await page.evaluate(() => Math.round(document.getElementById("build-target-button").getBoundingClientRect().width));
+  for (const [id, left] of Object.entries(before)) assert.ok(Math.abs(after[id] - left) <= control, `${id} moved ${after[id] - left}`);
+});
+
 // Pictures for the owner: TEX64_BUILD_TARGET_SHOTS=<folder> node --test tests/build-target-menu.test.cjs
 test("screenshots", { skip: !process.env.TEX64_BUILD_TARGET_SHOTS }, async (t) => {
   const folder = path.resolve(process.env.TEX64_BUILD_TARGET_SHOTS);
@@ -291,6 +341,13 @@ test("screenshots", { skip: !process.env.TEX64_BUILD_TARGET_SHOTS }, async (t) =
           await page.locator("#build-target-button").click();
           await settle(page);
           await page.screenshot({ path: path.join(folder, `${name}-menu.png`) });
+          if (mode === "light" && width === 1280) {
+            await page.keyboard.press("Escape");
+            await page.evaluate(() => harness.setBuildState("building"));
+            await page.mouse.move(0, 0);
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: path.join(folder, "light-1280-busy.png") });
+          }
         }
         await page.close();
       }

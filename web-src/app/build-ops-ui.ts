@@ -1,7 +1,7 @@
 import type { FormatTarget } from "./editor-session/types.js";
 import { isTexFilePath } from "./files.js";
 import type { AppContext } from "./context.js";
-import { uiText } from "./i18n.js";
+import { onUiLocaleChange, uiText } from "./i18n.js";
 import { countMarkedLines, renderBuildLog, segmentBuildLog } from "./build-log-view.js";
 import type {
   BuildState,
@@ -298,36 +298,25 @@ export const initBuildOpsUi = (
       Boolean(activeFile && /\.tex$/i.test(activeFile) && activeFile !== buildSource.path && activeFile !== buildSource.file);
   };
 
-  const buildProgressText = () => {
-    if (buildProgressPhase === "cancelling") {
-      return uiText("Canceling…", "キャンセル中…");
-    }
-    const phase = buildProgressPhase === "installing"
-      ? uiText("Installing TeX packages…", "TeXパッケージ導入中…")
-      : uiText("Building…", "ビルド中…");
-    const elapsedSeconds = buildStartedAt > 0
-      ? Math.max(0, Math.floor((Date.now() - buildStartedAt) / 1000))
-      : 0;
-    return elapsedSeconds > 0 ? `${phase} ${elapsedSeconds}s` : phase;
-  };
-
+  // Build is an icon (▶; while it runs, the spinner around the stop square,
+  // which stops it). Its name and tooltip say what it does: before pressing,
+  // the document it would typeset (#146).
   const renderBuildButton = () => {
     if (!(buildButton instanceof HTMLButtonElement)) return;
     const busy = preparingBuild || (currentBuildState === "building" && !canBuildFromAnotherTab());
-    const text = busy ? buildProgressText() : uiText("Build", "ビルド");
+    const name = busy ? uiText("Cancel build", "ビルドをキャンセル") : uiText("Build", "ビルド");
     buildButton.disabled = false;
     buildButton.classList.toggle("is-busy", busy);
     buildButton.setAttribute("aria-busy", String(busy));
-    buildButton.setAttribute("aria-label", busy ? uiText("Cancel build", "ビルドをキャンセル") : text);
+    buildButton.setAttribute("aria-label", name);
     if (busy) buildButton.dataset.progressPhase = buildProgressPhase;
     else delete buildButton.dataset.progressPhase;
-    const label = buildButton.querySelector<HTMLElement>(".build-button-label");
-    if (label) label.textContent = text;
-    // Before pressing: the document Build would typeset (#146).
     const target = !busy ? currentTargetChoices()?.current : null;
-    buildButton.title = target ? `${uiText("Build target", "ビルド対象")}: ${target}` : text;
+    buildButton.title = target ? `${uiText("Build target", "ビルド対象")}: ${target}` : name;
     renderTargetControl(busy);
   };
+  // (the tooltip's words follow the app's language)
+  onUiLocaleChange?.(() => renderBuildButton());
 
   // ---- Build's target menu (tex64-internal #146) -------------------------
   // The documents Build can typeset for the file it would build from, from

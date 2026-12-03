@@ -4707,10 +4707,15 @@ input.settings-select {
   margin-left: 2px;
 }
 
+/* An icon, as tall as the tools beside it; one width idle or busy, so the
+   toolbar does not shift (#146). */
 #build-button {
-  min-width: 30px;
-  padding: 0 9px 0 7px;
-  gap: 4px;
+  width: 34px;
+  min-width: 34px;
+  flex: 0 0 34px;
+  height: 30px;
+  padding: 0;
+  gap: 0;
   /* Build stands apart from the tools: the third group. */
   margin-left: 8px;
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -4728,8 +4733,30 @@ input.settings-select {
   flex-shrink: 0;
 }
 
+/* ▶ at rest; while Build runs, the spinner around the stop square (the AI
+   chat's stop icon), which stops it. */
+.build-button-glyph {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.build-button-stop {
+  display: none;
+}
+
+#build-button.is-busy .build-button-stop {
+  display: block;
+}
+
 .build-button-spinner {
   display: none;
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
   flex-shrink: 0;
   width: 16px;
   height: 16px;
@@ -4737,16 +4764,6 @@ input.settings-select {
   border: 2px solid currentColor;
   border-top-color: transparent;
   animation: build-spin 0.8s linear infinite;
-}
-
-/* Always named: ▶ alone read as play or preview (Astra pass 1, F07). */
-.build-button-label {
-  display: inline;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
 
 #save-file-button {
@@ -4805,7 +4822,7 @@ input.settings-select {
   justify-content: center;
   flex: 0 0 18px;
   width: 18px;
-  height: 28px;
+  height: 30px;
   /* Against Build: the toolbar's 6px gap taken back, one border shared. */
   margin: 0 0 0 -7px;
   padding: 0;
@@ -4866,26 +4883,10 @@ input.settings-select {
 }
 
 #build-button.is-busy {
-  min-width: 96px;
   color: var(--accent-strong);
   cursor: default;
   border-color: color-mix(in srgb, var(--accent) 60%, transparent);
   background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-/* Above the 900px breakpoint Build keeps one width, idle or busy, so the
-   toolbar does not shift as the progress label changes. A longer label ends
-   in an ellipsis; the title carries the full text. */
-@media (min-width: 901px) {
-  #build-button,
-  #build-button.is-busy {
-    width: 102px;
-    min-width: 102px;
-    flex: 0 0 102px;
-    /* Idle content is centred, so this only matters when busy: 66px for the
-       13px label, enough for 「ビルド中…」 (5 × 13px) in full. */
-    padding: 0 8px 0 6px;
-  }
 }
 
 @keyframes build-spin {
