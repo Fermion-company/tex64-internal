@@ -408,12 +408,15 @@ const removeStage = (file) => fs.unlink(file).catch(() => {});
 const inaccessibleDirectory = (error) => ["EACCES", "EPERM", "EROFS"].includes(error.code);
 const sameInode = (left, right) => left.dev === right.dev && left.ino === right.ino;
 const changedFile = () => Object.assign(new Error("Invalid path."), { code: "FILE_WRITE_IDENTITY_CHANGED" });
-// The save handler's own wording for this case; the editor waits for the
-// outside version instead of reporting a failure. The file at the name is not
-// the one this write checked: replaced, or changed (its ctime moves for its
-// times, permissions or attributes too, which a sync client may touch while
-// a save is staged). Nothing was written; the editor keeps its buffer, and
-// its next save compares the text on disk again (tex64-internal #135).
+// The file at the name is not the one this write checked: replaced, or
+// changed (its ctime moves for its times, permissions or attributes too,
+// which a sync client may touch while a save is staged). Nothing was written.
+// Every writer gets the busy answer it already handles (it tries again and
+// checks the file again); the editor's save says it in its own words
+// (file-handlers.cjs: changedOnDisk) and keeps its buffer (tex64-internal #135).
+const changedMeanwhile = () => Object.assign(fileBusy(), { changedOnDisk: true });
+// The save handler's own wording; the editor waits for the outside version
+// instead of reporting a failure.
 const changedOnDisk = () => Object.assign(
   new Error("The file changed on disk before this save completed. Your editor buffer was kept."),
   { code: "FILE_SAVE_CONFLICT" },
@@ -501,7 +504,7 @@ async function openOriginal(destination, original, access) {
   const file = await fs.open(destination, noFollow(access));
   try {
     const stat = await file.stat({ bigint: true });
-    if (!stat.isFile() || !sameInode(stat, original)) throw changedOnDisk();
+    if (!stat.isFile() || !sameInode(stat, original)) throw changedMeanwhile();
     return file;
   } catch (error) {
     await file.close().catch(() => {});
@@ -561,7 +564,7 @@ async function overwriteInPlace(destination, bytes, original) {
     const previous = await reader.readFile().finally(() => reader.close());
     recovery = await writeRecovery(destination, original, previous, bytes);
     const current = await file.stat({ bigint: true });
-    if (current.ctimeNs !== original.ctimeNs) throw changedOnDisk();
+    if (current.ctimeNs !== original.ctimeNs) throw changedMeanwhile();
     if (!await namesHandle(destination, file)) throw changedOnDisk();
     const mode = Number(original.mode & 0o7777n);
     try {
@@ -836,7 +839,7 @@ async function replaceProjectFile(filename, destination, bytes, { mode, exclusiv
     if (replace === true) {
       if (stat) {
         const current = await fs.lstat(destination, { bigint: true });
-        if (!sameInode(current, stat) || current.ctimeNs !== stat.ctimeNs) throw changedOnDisk();
+        if (!sameInode(current, stat) || current.ctimeNs !== stat.ctimeNs) throw changedMeanwhile();
       }
       try {
         if (!exclusive) {

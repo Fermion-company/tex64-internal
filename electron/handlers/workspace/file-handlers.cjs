@@ -711,7 +711,13 @@ const createWorkspaceFileHandlers = (ctx) => {
       if (workspace.isIndexTarget(relativePath)) {
         requestIndex(rootPath);
       }
-    } catch (error) {
+    } catch (caught) {
+      // The file changed while the write was being staged (its times or
+      // attributes alone, a sync client): the editor's buffer is kept and its
+      // next save checks the text on disk again (project-file-writes.cjs).
+      const error = caught?.code === "FILE_WRITE_BUSY" && caught.changedOnDisk === true
+        ? Object.assign(new Error("The file changed on disk before this save completed. Your editor buffer was kept."), { code: "FILE_SAVE_CONFLICT" })
+        : caught;
       sendToRenderer("saveResult", {
         path: relativePath,
         ok: false,

@@ -297,6 +297,29 @@ if (process.argv[2] === "crash-child") {
     assert.deepEqual(await leftovers(f.root), []);
   });
 
+  test("other writers get the busy answer they already handle, not the editor's wording (#135 audit)", async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    await fsp.writeFile(doc, "old text\n");
+    const open = fsp.open;
+    let touched = 0;
+    t.mock.method(fsp, "open", async (filename, flags, ...args) => {
+      const handle = await open(filename, flags, ...args);
+      if (flags === "wx" && /\.tex64-(?:write|recovery)\.tmp-/.test(path.basename(String(filename))) && touched === 0) {
+        touched += 1;
+        const later = new Date(Date.now() + 5_000);
+        await fsp.utimes(doc, later, later);
+      }
+      return handle;
+    });
+    t.mock.method(console, "warn", () => {});
+    // Axiom, Git, collaboration and settings write through writeProjectFile
+    await assert.rejects(writeProjectFile(doc, "written by Axiom\n", { directory: () => f.locks }),
+      (error) => error.code === "FILE_WRITE_BUSY" && error.message === "Finish the current project operation first." &&
+        !/editor buffer/.test(error.message));
+    assert.equal(await fsp.readFile(doc, "utf8"), "old text\n");
+  });
+
   test("staging names are matched by basename, new and legacy, and nothing else", () => {
     for (const name of [
       `.tex64-write.tmp-123-${uuid}`, `chapters/.tex64-recovery.tmp-9-${uuid}`, `chapters\\._.tex64-write.tmp-1-${uuid}`,

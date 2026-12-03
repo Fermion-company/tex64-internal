@@ -31,6 +31,14 @@ if (process.argv[2] === "killed-build") {
     build.promotePdfOutput(tx, path.join(tx.stagingDir, "main.pdf"));
   }
   process.kill(process.pid, "SIGKILL");
+} else if (process.argv[2] === "live-build") {
+  // A Build that is still running (in another process).
+  const { root } = JSON.parse(process.argv[3]);
+  const build = new BuildService();
+  const tx = build.beginPdfOutputTransaction(root, path.join(root, "main.pdf"), [], "main.tex");
+  fs.writeFileSync(path.join(tx.stagingDir, "main.pdf"), "%PDF being written\n");
+  process.send({ dir: tx.transactionDir });
+  setInterval(() => {}, 1000);
 } else {
   const project = (t) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tex64-build-residue-")));
@@ -51,6 +59,15 @@ if (process.argv[2] === "killed-build") {
     build.discardPdfOutputTransaction(tx);
   };
   const read = (root, name) => fs.readFileSync(path.join(root, name), "utf8");
+  // Everything in a folder last changed at `when`.
+  const age = (dir, when) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) age(full, when);
+      else fs.utimesSync(full, when, when);
+    }
+    fs.utimesSync(dir, when, when);
+  };
 
   test("a Build killed while TeX ran: the next Build removes its folder (nothing was replaced)", async (t) => {
     const root = project(t);
@@ -127,15 +144,56 @@ if (process.argv[2] === "killed-build") {
     nextBuild(root);
     assert.ok(fs.existsSync(legacy), "a recent one may belong to a Build still running");
     const old = new Date(Date.now() - 60 * 60_000);
-    fs.utimesSync(legacy, old, old);
+    age(legacy, old);
     nextBuild(root);
     assert.equal(fs.existsSync(legacy), false);
     // one with a copy no file holds stays, with only that copy
     const unique = path.join(root, ".tex64-build-XyZ789");
     fs.mkdirSync(path.join(unique, "backup"), { recursive: true });
     fs.writeFileSync(path.join(unique, "backup", "2.backup"), "%PDF only here\n");
-    fs.utimesSync(unique, old, old);
+    age(unique, old);
     nextBuild(root);
     assert.deepEqual(fs.readdirSync(path.join(unique, "backup")), ["2.backup"]);
+  });
+
+  test("a Build killed between its SyncTeX and its PDF: what was rebuilt outside TeX64 since is never rolled back (#135 audit)", async (t) => {
+    const root = project(t);
+    fs.writeFileSync(path.join(root, "other.tex"), "\\documentclass{article}\\begin{document}y\\end{document}\n");
+    await killedBuild(root, "synctex");
+    // rebuilt in Terminal afterwards
+    fs.writeFileSync(path.join(root, "main.pdf"), "%PDF rebuilt outside\n");
+    fs.writeFileSync(path.join(root, "main.synctex.gz"), "synctex rebuilt outside");
+    const build = new BuildService();
+    const tx = build.beginPdfOutputTransaction(root, path.join(root, "other.pdf"), [], "other.tex");
+    build.discardPdfOutputTransaction(tx);
+    assert.equal(read(root, "main.pdf"), "%PDF rebuilt outside\n");
+    assert.equal(read(root, "main.synctex.gz"), "synctex rebuilt outside");
+    const [left] = residue(root);
+    assert.ok(left, "the old versions stay in their backups");
+    assert.deepEqual(fs.readdirSync(path.join(root, left, "backup")).sort(), ["0.backup", "2.backup"]);
+    assert.equal(fs.readdirSync(path.join(root, left)).some((name) => name.includes(".tmp-")), false, "the record was written whole");
+  });
+
+  test("a live Build of another process, or one on another computer, is not touched (#135 audit)", async (t) => {
+    const root = project(t);
+    const child = fork(__filename, ["live-build", JSON.stringify({ root })], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    t.after(() => { try { child.kill("SIGKILL"); } catch {} });
+    const [{ dir }] = await once(child, "message");
+    const old = new Date(Date.now() - 60 * 60_000);
+    age(dir, old);
+    nextBuild(root);
+    assert.ok(fs.existsSync(path.join(dir, "output", "main.pdf")), "its owner runs: left alone, however old");
+    // the same folder as another computer sees it: its pid means nothing here
+    const recordPath = path.join(dir, "transaction.json");
+    const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+    fs.writeFileSync(recordPath, JSON.stringify({ ...record, owner: { ...record.owner, pid: 2 ** 22 - 3, host: "another-mac" } }));
+    nextBuild(root);
+    assert.ok(fs.existsSync(path.join(dir, "output", "main.pdf")), "changed a moment ago: left alone");
+    // quiet for 15 minutes: only what the folder holds twice goes
+    age(dir, old);
+    nextBuild(root);
+    assert.equal(fs.existsSync(path.join(dir, "output")), false);
+    child.kill("SIGKILL");
+    await once(child, "exit");
   });
 }

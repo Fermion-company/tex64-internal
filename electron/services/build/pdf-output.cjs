@@ -3,7 +3,8 @@ const path = require("path");
 const crypto = require("crypto");
 
 const { isPathWithinRoot, stripOutDirFromLatexmkArgs } = require("./utils.cjs");
-const { pidAlive } = require("../workspace-window-lock.cjs");
+const os = require("os");
+const { pidAlive, processStartTime } = require("../workspace-window-lock.cjs");
 
 const IGNORED_SOURCE_DIRECTORIES = new Set([
   ".git",
@@ -208,19 +209,24 @@ const resolveRealPath = (value) => {
 //    in, as committed; else rolled back as the Build would have (the backups
 //    put back, a SyncTeX it had moved in removed).
 // A backup that may be the only copy of a version is never removed; its
-// folder stays with just those. A folder with no record (a Build before this
-// one, or killed before writing it) is settled only when it is old enough to
-// belong to no running Build, and only by the same byte comparison.
+// folder stays with just those, and a final file written after the record
+// (rebuilt outside TeX64 since) is never rolled back. A folder with no
+// record (a Build before this one, or killed before writing it), and one
+// whose owner is not known to have ended (another computer's Build in a
+// synced folder, or a process this one cannot identify), is settled only when
+// nothing in it has changed for 15 minutes, and only by the same byte
+// comparison.
 const TRANSACTION_RECORD = "transaction.json";
 const UNRECORDED_TRANSACTION_AGE_MS = 15 * 60_000;
 const processToken = crypto.randomUUID();
 const processStartedAt = Date.now() - process.uptime() * 1000;
+const START_TOLERANCE_MS = 5_000;
 const activeTransactionDirs = new Set();
 
 const writeTransactionRecord = (transaction, phase) => {
   const record = {
     version: 1,
-    owner: { pid: process.pid, startedAt: processStartedAt, token: processToken },
+    owner: { pid: process.pid, startedAt: processStartedAt, token: processToken, host: os.hostname() },
     phase,
     pdf: path.basename(transaction.finalPdfPath),
     outputs: transaction.trackedOutputs.map((output) => ({
@@ -228,14 +234,17 @@ const writeTransactionRecord = (transaction, phase) => {
       backup: output.backupPath ? path.relative(transaction.transactionDir, output.backupPath) : null,
     })),
   };
+  // (whole or not at all: written beside it, then renamed over it)
   const file = path.join(transaction.transactionDir, TRANSACTION_RECORD);
-  const descriptor = fs.openSync(file, "w", 0o600);
+  const temporary = `${file}.tmp-${process.pid}`;
+  const descriptor = fs.openSync(temporary, "w", 0o600);
   try {
     fs.writeSync(descriptor, JSON.stringify(record));
     fs.fsyncSync(descriptor);
   } finally {
     fs.closeSync(descriptor);
   }
+  fs.renameSync(temporary, file);
 };
 
 const readTransactionRecord = (transactionDir) => {
@@ -252,11 +261,34 @@ const readTransactionRecord = (transactionDir) => {
   }
 };
 
-const ownerEnded = (owner) => {
-  if (!Number.isInteger(owner?.pid) || owner.pid <= 0 || !Number.isFinite(owner.startedAt)) return false;
-  if (owner.pid === process.pid) return owner.token !== processToken;
-  // (a pid in use again is taken for the owner: the folder is left)
-  return !pidAlive(owner.pid);
+// "ended", "running", or "unknown" (another computer's, or not identified).
+const ownerState = (owner) => {
+  if (!Number.isInteger(owner?.pid) || owner.pid <= 0 || !Number.isFinite(owner.startedAt) ||
+      typeof owner.token !== "string") return "unknown";
+  if (owner.host !== os.hostname()) return "unknown";
+  if (owner.pid === process.pid) return owner.token === processToken ? "running" : "ended";
+  if (!pidAlive(owner.pid)) return "ended";
+  // the pid runs: the owner only if it started when the owner did
+  const started = processStartTime(owner.pid);
+  if (!Number.isFinite(started)) return "unknown";
+  return Math.abs(started - owner.startedAt) > START_TOLERANCE_MS ? "ended" : "running";
+};
+
+// The last time anything in the folder changed.
+const lastChange = (dirPath) => {
+  let latest = 0;
+  const pending = [dirPath];
+  for (let visited = 0; pending.length && visited < 10_000; visited += 1) {
+    const current = pending.pop();
+    let stats;
+    try { stats = fs.lstatSync(current); } catch { continue; }
+    latest = Math.max(latest, stats.mtimeMs);
+    if (!stats.isDirectory()) continue;
+    try {
+      for (const name of fs.readdirSync(current)) pending.push(path.join(current, name));
+    } catch { /* unreadable: its own times count */ }
+  }
+  return latest;
 };
 
 const sameBytes = (left, right) => {
@@ -299,16 +331,20 @@ const dropDuplicatedCopies = (dirPath, outputDir) => {
 const settleAbandonedTransaction = (outputDir, transactionDir) => {
   const record = readTransactionRecord(transactionDir);
   const staged = path.join(transactionDir, "output");
-  if (!record) {
-    const stats = fs.lstatSync(transactionDir);
-    if (Date.now() - stats.mtimeMs < UNRECORDED_TRANSACTION_AGE_MS) return;
+  const owner = record ? ownerState(record.owner) : "unknown";
+  if (owner === "running") return;
+  if (owner === "unknown") {
+    if (Date.now() - lastChange(transactionDir) < UNRECORDED_TRANSACTION_AGE_MS) return;
     removeDirectory(staged);
     dropDuplicatedCopies(path.join(transactionDir, "backup"), outputDir);
     dropDuplicatedCopies(path.join(transactionDir, "discarded"), outputDir);
+    if (!lstatOrNull(path.join(transactionDir, "backup")) && !lstatOrNull(path.join(transactionDir, "discarded"))) {
+      try { fs.rmSync(path.join(transactionDir, TRANSACTION_RECORD), { force: true }); } catch {}
+    }
     removeIfEmpty(transactionDir);
     return;
   }
-  if (!ownerEnded(record.owner)) return;
+  const recordedAt = lstatOrNull(path.join(transactionDir, TRANSACTION_RECORD))?.mtimeMs ?? Infinity;
   const finalOf = (name) => path.join(outputDir, name);
   const backupOf = (output) => (output.backup ? path.join(transactionDir, output.backup) : null);
   let committed = record.phase === "committed";
@@ -320,19 +356,26 @@ const settleAbandonedTransaction = (outputDir, transactionDir) => {
     committed = !lstatOrNull(path.join(staged, record.pdf)) && Boolean(finalPdf) &&
       (!pdfBackup || !lstatOrNull(pdfBackup) || !sameBytes(pdfBackup, finalOf(record.pdf)));
     if (!committed) {
+      let kept = false;
       for (const output of record.outputs) {
         const backup = backupOf(output);
         const final = finalOf(output.name);
+        const finalStats = lstatOrNull(final);
+        // written after this Build recorded its promotion: not its own, kept
+        if (finalStats && finalStats.mtimeMs > recordedAt) {
+          kept = true;
+          continue;
+        }
         if (backup && lstatOrNull(backup)) {
           if (!sameBytes(backup, final)) fs.renameSync(backup, final);
-        } else if (!backup && output.name !== record.pdf && lstatOrNull(final) &&
+        } else if (!backup && output.name !== record.pdf && finalStats &&
             !lstatOrNull(path.join(staged, output.name))) {
           // A SyncTeX this Build had moved in beside the old PDF: its own output.
           fs.unlinkSync(final);
         }
       }
       // What promotion moved aside is in the backups just put back.
-      removeDirectory(path.join(transactionDir, "discarded"));
+      if (!kept) removeDirectory(path.join(transactionDir, "discarded"));
     }
   }
   if (committed) {
