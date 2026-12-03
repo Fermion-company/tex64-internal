@@ -212,7 +212,22 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     let fallbackBuildInProgress = false;
     let runningPdf = null;
     let retryStartAfter = 0;
+    // Starts that did not give this document a paper: a start main refused or
+    // that failed, and an engine that ended before it took the document. The
+    // third one in a row stops the starts (the reason stays in the problems
+    // list) until the document, the typesetter, the setting or the TeX
+    // installation changes: an engine that cannot run here would otherwise be
+    // started again and again in the background.
     let startFailures = 0;
+    let startGaveUpFor = null;
+    let engineHeldDocument = false;
+    const START_ATTEMPTS = 3;
+    const forgetStartFailures = () => {
+        startFailures = 0;
+        if (startGaveUpFor !== null)
+            retryStartAfter = 0;
+        startGaveUpFor = null;
+    };
     let pushRetryAfter = 0;
     let pushFailures = 0;
     let engineUrl = null;
@@ -699,6 +714,8 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             return;
         pushFailures = 0;
         pushRetryAfter = 0;
+        engineHeldDocument = true;
+        startFailures = 0;
         if (result.limited) {
             enterPageLimit(snapshot.sessionKey, result.pending === true);
             // Main is still reading what the chapter starts from: ask again.
@@ -902,17 +919,24 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         }
         debouncedFocus();
     };
+    const startDidNotHold = (message) => {
+        var _a, _b, _c, _d;
+        startFailures += 1;
+        if (startFailures >= START_ATTEMPTS) {
+            retryStartAfter = Number.POSITIVE_INFINITY;
+            startGaveUpFor = (_d = (_c = (_b = (_a = currentSession()) === null || _a === void 0 ? void 0 : _a.sessionKey) !== null && _b !== void 0 ? _b : queuedSessionKey) !== null && _c !== void 0 ? _c : liveSessionKey) !== null && _d !== void 0 ? _d : "";
+        }
+        else {
+            retryStartAfter = Date.now() + Math.min(60000, 2000 * 2 ** (startFailures - 1));
+        }
+        showLiveError(message);
+    };
     const start = async () => {
         if (!(bridge === null || bridge === void 0 ? void 0 : bridge.start) || starting || Date.now() < retryStartAfter || !currentSession())
             return;
         const startLifecycleVersion = lifecycleVersion;
         const request = {};
         starting = request;
-        const failed = (message) => {
-            startFailures += 1;
-            retryStartAfter = Date.now() + Math.min(60000, 2000 * 2 ** (startFailures - 1));
-            showLiveError(message);
-        };
         try {
             const result = await bridge.start(compileEngine);
             if (!active || startLifecycleVersion !== lifecycleVersion)
@@ -924,13 +948,17 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                 return;
             }
             if (!(result === null || result === void 0 ? void 0 : result.ok) || (!result.url && !result.fallback)) {
-                failed((result === null || result === void 0 ? void 0 : result.error) || "");
+                startDidNotHold((result === null || result === void 0 ? void 0 : result.error) || "");
                 return;
             }
             fallback = result.fallback === true;
             engineStarted = true;
             engineKept = true;
-            startFailures = 0;
+            // An engine counts once it has taken the document (sendPush); the
+            // whole-document compile needs none.
+            engineHeldDocument = false;
+            if (fallback)
+                forgetStartFailures();
             missingCommand = null;
             onRuntimeError(null);
             bindActiveEditor();
@@ -941,7 +969,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         }
         catch (error) {
             if (active && startLifecycleVersion === lifecycleVersion) {
-                failed(error instanceof Error ? error.message : String(error));
+                startDidNotHold(error instanceof Error ? error.message : String(error));
             }
         }
         finally {
@@ -965,7 +993,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         missingCommand = null;
         fallbackBuildInProgress = false;
         retryStartAfter = 0;
-        startFailures = 0;
+        forgetStartFailures();
         pushRetryAfter = 0;
         pushFailures = 0;
         starting = null;
@@ -1037,6 +1065,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             fallback = false;
             starting = null;
             retryStartAfter = 0;
+            forgetStartFailures();
         }
         const enabled = editorSettings.isEnabled("preview.realtime");
         applyActive(enabled && !historyBlocked && getAppMode() === "code");
@@ -1058,6 +1087,12 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             }
             else if (!usingPdf())
                 return;
+        }
+        // Starts given up for one document do not hold for another.
+        // (The old document is retired first: that would void a start already sent.)
+        if (startGaveUpFor !== null && session && session.sessionKey !== startGaveUpFor) {
+            retireObsoleteSession(session.sessionKey);
+            forgetStartFailures();
         }
         if (!engineStarted && !starting && !limitedSessionKey)
             void start();
@@ -1257,6 +1292,10 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         engineUrl = null;
         queuedSessionKey = null;
         resetEdits();
+        // One that ran this document is started again at once; one that ended
+        // before it took the document counts as a start that failed.
+        if (!engineHeldDocument)
+            startDidNotHold((state === null || state === void 0 ? void 0 : state.error) || "");
         void start();
     });
     const unsubscribeSettings = editorSettings.subscribe((change) => {
@@ -1299,7 +1338,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             missingCommand.checkAfter = 0;
         if (!engineStarted) {
             retryStartAfter = 0;
-            startFailures = 0;
+            forgetStartFailures();
         }
         void checkHealth();
         refresh();

@@ -42,13 +42,14 @@ const createClock = () => {
   };
 };
 
-const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {} } = {}) => {
+const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null } = {}) => {
   const clock = createClock();
   const pdfCompiles = [], pdfPapers = [], commandChecks = [], errors = [];
   let unavailable = null, pdfError = null, pdfWarning = null;
   const pushes = [], edits = [], focuses = [], polls = new Map(), listeners = new Map();
   let text = "initial", enabled = true, changeSettings, contentChanged, cursorChanged, engineExited;
   let limited = limitedAtStart, starts = 0, compileEngine = "lualatex", editAnswer = null;
+  let startAnswer = failingStart, crashOnPush = false;
   const shown = [], status = { running: true, state: "ready", pageLimited: false };
   const model = { path: initialPath };
   const editor = {
@@ -81,6 +82,7 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
       start: async (engine) => {
         if (engine !== "lualatex") return { ok: true, fallback: true };
         starts += 1;
+        if (startAnswer) return startAnswer;
         return { ok: true, url: "http://preview" };
       },
       stop() {},
@@ -94,6 +96,11 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
       status: async () => status,
       push(payload) {
         pushes.push({ at: clock.now(), payload });
+        if (crashOnPush) {
+          // the engine dies opening the document: the request fails and main reports the exit
+          queueMicrotask(() => engineExited({ error: "tdom engine exited (code=null signal=SIGSEGV)" }));
+          return Promise.reject(new Error("socket hang up"));
+        }
         if (limited) return Promise.resolve({ ok: true, limited: true, pages: 389, ...(limited === "pending" ? { pending: true } : {}) });
         return Promise.resolve({ ok: true, url: "http://preview", srcRev: pushes.length });
       },
@@ -163,6 +170,8 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
     setMissing(value) { unavailable = value; },
     setPdfError(value) { pdfError = value; },
     setPdfWarning(value) { pdfWarning = value; },
+    failStart(answer) { startAnswer = answer; },
+    setCrashOnPush(value) { crashOnPush = value; },
     commandChecks, errors,
     starts: () => starts,
     shown, status,
@@ -444,4 +453,77 @@ test("PDF preview retries a transient launcher failure once without another keys
   await h.health();
   assert.equal(h.pdfCompiles.length, attempts);
   assert.equal(h.pdfPapers.at(-1).data, "PDF 2");
+});
+
+// tex64-internal #132: a start that fails is said in the problems list and
+// tried a few times; then nothing starts again for the same reason until the
+// document, the setting or the environment changes.
+const pollFor = async (h, ms) => {
+  for (let waited = 0; waited < ms; waited += 200) {
+    h.poll();
+    await h.clock.advance(200);
+  }
+};
+
+test("an engine that cannot start is tried three times, says why, and waits for a change", async () => {
+  const h = await setup({ ready: false, failingStart: { ok: false, error: "tdom engine failed to start — boom" } });
+  await pollFor(h, 10 * 60_000);
+  const firstStarts = h.starts();
+  assert.ok(firstStarts <= 3, `started ${firstStarts} times in ten minutes`);
+  assert.match(h.errors.at(-1), /could not start\. tdom engine failed to start — boom/);
+  assert.equal(h.pushes.length, 0);
+  // installing what was missing tries again
+  h.failStart(null);
+  h.api.environmentInstalled();
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), firstStarts + 1);
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.errors.at(-1), null);
+});
+
+test("after giving up, another document or another typesetter asks again", async () => {
+  const h = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(h, 5 * 60_000);
+  const given = h.starts();
+  h.switchFile("/project/other.tex", "\\documentclass{article}\\begin{document}B\\end{document}");
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), given + 1, "another document");
+  await pollFor(h, 5 * 60_000);
+  const again = h.starts();
+  h.setEngine("pdflatex");
+  await pollFor(h, 3000);
+  h.setEngine("lualatex");
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), again + 1, "the setting changed");
+});
+
+test("an engine that dies opening the document is not started again and again", async () => {
+  const h = await setup();
+  const startsBefore = h.starts();
+  h.setCrashOnPush(true);
+  // it ran this document before: the first loss is restarted at once
+  h.engineExit({ error: "tdom engine exited (code=null signal=SIGKILL)" });
+  await pollFor(h, 10 * 60_000);
+  const restarts = h.starts() - startsBefore;
+  assert.ok(restarts <= 3, `restarted ${restarts} times in ten minutes`);
+  assert.match(h.errors.at(-1), /could not start/);
+  // a later document is offered to the engine again
+  h.setCrashOnPush(false);
+  h.switchFile("/project/other.tex", "\\documentclass{article}\\begin{document}B\\end{document}");
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), startsBefore + restarts + 1);
+  assert.equal(h.pushes.at(-1).payload.rootFile, "/project/other.tex");
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.errors.at(-1), null);
+});
+
+test("an engine that ran the document and is lost once is started again at once", async () => {
+  const h = await setup();
+  const startsBefore = h.starts();
+  for (let loss = 0; loss < 4; loss += 1) {
+    h.engineExit();
+    await h.clock.advance(16);
+    assert.equal(h.starts(), startsBefore + loss + 1);
+    assert.equal(h.shown.at(-1), "http://preview");
+  }
 });
