@@ -320,6 +320,9 @@ test("user snippets are not offered in environment, label, citation and file arg
       (await providers.latex.provideCompletionItems({ getLineContent: () => line }, { lineNumber: 1, column: line.length + 1 })).suggestions.length;
     assert.equal(await offered("it"), 1);
     assert.equal(await offered("\\ref{a} it"), 1);
+    // the text arguments of links (#134)
+    assert.equal(await offered("\\href{https://example.com}{it"), 1);
+    assert.equal(await offered("\\hyperref[sec:a]{it"), 1);
     for (const line of [
       "\\begin{it",
       "\\end{it",
@@ -335,6 +338,10 @@ test("user snippets are not offered in environment, label, citation and file arg
       "\\bibliography{it",
       "\\addbibresource{it",
       "\\import{dir/}{it",
+      "\\import{it",
+      "\\subimport{dir/}{it",
+      "\\href{it",
+      "\\cites{a}{it",
     ]) {
       assert.equal(await offered(line), 0, line);
     }

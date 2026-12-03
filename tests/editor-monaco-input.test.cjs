@@ -330,6 +330,45 @@ test("Enter with several cursors at \\begin{env|} closes each, one undo step, ne
   assert.deepEqual(await page.evaluate(() => editor.getModel().getLinesContent()), lines);
 });
 
+test("Enter with several cursors indents a caret inside a line's indentation as one caret would (#134)", async (t) => {
+  const lines = ["\\begin{itemize}", "    \\item text", "\\end{itemize}", "\\begin{center}"];
+  // one caret, monaco's own Enter: the new line keeps the indentation before the caret
+  const single = await openEditor({ value: lines.join("\n"), quickSuggestions: false });
+  t.after(() => single.close());
+  await installModules(single);
+  await wireLikeApp(single);
+  await single.evaluate(() => editor.setSelections([new monaco.Selection(2, 3, 2, 3)]));
+  await single.keyboard.press("Enter");
+  await single.waitForTimeout(100);
+  const alone = await single.evaluate(() => editor.getModel().getLinesContent());
+  assert.deepEqual(alone.slice(1, 3), ["  ", "    \\item text"]);
+  // the same caret next to one at the end of a \begin line
+  const page = await openEditor({ value: lines.join("\n"), quickSuggestions: false });
+  t.after(() => page.close());
+  await installModules(page);
+  await wireLikeApp(page);
+  await page.evaluate(() => editor.setSelections([
+    new monaco.Selection(2, 3, 2, 3),
+    new monaco.Selection(4, 15, 4, 15),
+  ]));
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(100);
+  const after = await page.evaluate(() => ({
+    lines: editor.getModel().getLinesContent(),
+    cursors: editor.getSelections().map((s) => [s.positionLineNumber, s.positionColumn]),
+  }));
+  assert.deepEqual(after.lines, [
+    "\\begin{itemize}",
+    "  ",
+    "    \\item text",
+    "\\end{itemize}",
+    "\\begin{center}",
+    "  ",
+    "\\end{center}",
+  ]);
+  assert.deepEqual(after.cursors, [[3, 3], [6, 3]]);
+});
+
 test("an Axiom alias shares the real Monaco buffer's IME queue", async (t) => {
   const page = await openEditor({ value: "a" });
   t.after(() => page.close());
