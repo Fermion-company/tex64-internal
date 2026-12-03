@@ -202,8 +202,8 @@ export const initBuildOpsUi = (context, deps) => {
         // While a Build runs Build stops it; no other one starts from here.
         buildTargetButton.disabled = busy;
         const name = uiText("Build target", "ビルド対象");
-        buildTargetButton.setAttribute("aria-label", name);
-        buildTargetButton.title = name;
+        setLocalizedAttribute(buildTargetButton, "aria-label", name);
+        setLocalizedAttribute(buildTargetButton, "title", name);
     };
     const chooseTarget = (target, request) => {
         var _a, _b;

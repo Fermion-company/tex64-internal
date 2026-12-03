@@ -383,8 +383,8 @@ export const initBuildOpsUi = (
     // While a Build runs Build stops it; no other one starts from here.
     buildTargetButton.disabled = busy;
     const name = uiText("Build target", "ビルド対象");
-    buildTargetButton.setAttribute("aria-label", name);
-    buildTargetButton.title = name;
+    setLocalizedAttribute(buildTargetButton, "aria-label", name);
+    setLocalizedAttribute(buildTargetButton, "title", name);
   };
   const chooseTarget = (target: string, request: ReturnType<typeof targetRequest>) => {
     // (a document renamed or deleted while the menu was open is not built)
