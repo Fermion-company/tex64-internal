@@ -144,3 +144,40 @@ test("which Build is running, and when it has ended", async (t) => {
   assert.equal(await settled, true);
   assert.equal(tracker.running(), false);
 });
+
+test("past 400 sources the Build's text is still known for every file the Build read (#133)", async (t) => {
+  const zlib = require("node:zlib");
+  const dir = project(t);
+  const base = Date.now() - 60_000;
+  // notes the Build never reads, visited before the document's own folder
+  fs.mkdirSync(path.join(dir, "z-notes"));
+  for (let i = 0; i < 420; i += 1) {
+    const note = path.join(dir, "z-notes", `n${i}.tex`);
+    fs.writeFileSync(note, "note\n");
+    touch(note, base);
+  }
+  fs.mkdirSync(path.join(dir, "a-doc"));
+  const main = path.join(dir, "main.tex");
+  const chapter = path.join(dir, "a-doc", "chapter.tex");
+  fs.writeFileSync(main, "\\input{a-doc/Chapter}\n");
+  fs.writeFileSync(chapter, "built chapter\n");
+  touch(main, base);
+  touch(chapter, base);
+  // \input{a-doc/Chapter} reads chapter.tex where names ignore case
+  const spelled = fs.existsSync(path.join(dir, "a-doc", "Chapter.tex")) ? "./a-doc/Chapter.tex" : "./a-doc/chapter.tex";
+  let clock = base + 1_000;
+  const tracker = createBuildSourceTracker({ now: () => clock });
+  tracker.observe("building", { pdfPath: "main.pdf" }, dir);
+  fs.writeFileSync(path.join(dir, "main.pdf"), "%PDF-1.5\n");
+  fs.writeFileSync(path.join(dir, "main.synctex.gz"), zlib.gzipSync([
+    "SyncTeX Version:1", `Input:1:${dir}/./main.tex`, "Output:pdf", "Content:", "{1",
+    `Input:2:${spelled}`, "}1", "Postamble:", "",
+  ].join("\n")));
+  touch(path.join(dir, "main.synctex.gz"), base + 5_000);
+  clock = base + 6_000;
+  tracker.observe("success", { pdfPath: "main.pdf" }, dir);
+  assert.equal(await tracker.sourceFor({ pdfPath: path.join(dir, "main.pdf"), sourcePath: main }), "\\input{a-doc/Chapter}\n");
+  // saved after the Build: only the Build's own copy numbers its lines
+  fs.writeFileSync(chapter, "added\nbuilt chapter\n");
+  assert.equal(await tracker.sourceFor({ pdfPath: path.join(dir, "main.pdf"), sourcePath: chapter }), "built chapter\n");
+});

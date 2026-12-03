@@ -24,12 +24,21 @@ const RANK_SPACING = 2;
 const RANK_BOX = 3;
 const PAGE_SHIPOUT_LINE = /^\s*\\(?:newpage|clearpage|cleardoublepage|pagebreak(?:\[\d\])?|end\s*\{document\})\s*(?:%.*)?$/;
 
+// The file's own spelling on disk. On macOS and Windows a name is found
+// whatever its case and Unicode form: \input{Chapter} reads chapter.tex, and
+// a name typed in NFC opens the NFD one Finder wrote. SyncTeX records the
+// name as TeX was asked for it; the editor has the file's own.
 const realPathOrNull = (value) => {
   try {
-    return fs.realpathSync(value);
+    return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(value) : fs.realpathSync(value);
   } catch (_error) {
     return null;
   }
+};
+const FOLDS_CASE = process.platform === "darwin" || process.platform === "win32";
+const foldName = (value) => {
+  const name = String(value).normalize("NFC");
+  return FOLDS_CASE ? name.toLowerCase() : name;
 };
 
 const readSynctexText = (synctexPath) => {
@@ -692,15 +701,16 @@ module.exports = (SynctexService) => {
         exact.push(tag);
         continue;
       }
-      if (path.basename(inputPath) === path.basename(sourcePath)) {
+      if (foldName(path.basename(inputPath)) === foldName(path.basename(sourcePath))) {
         const tags = byName.get(inputPath) ?? [];
         tags.push(tag);
         byName.set(inputPath, tags);
       }
     }
     if (exact.length) return exact;
-    const matchingPath = matchSourcePathBySuffix(sourceNormalized, byName.keys());
-    return byName.get(matchingPath) ?? [];
+    const folded = new Map([...byName.keys()].map((inputPath) => [foldName(inputPath), inputPath]));
+    const matchingPath = matchSourcePathBySuffix(foldName(sourceNormalized), folded.keys());
+    return byName.get(folded.get(matchingPath)) ?? [];
   };
 
   /**

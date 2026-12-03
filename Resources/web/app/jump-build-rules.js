@@ -16,14 +16,18 @@ export const autoJumpAfterBuild = ({ enabled, jumpedDuringBuild, jumpFollowsBuil
  * What a Jump whose document has no PDF yet does.
  *  - "notice": this Jump already followed a Build that left none (another
  *    Build would end the same way).
- *  - "follow": a Build is running already; the Jump follows it.
+ *  - "follow": a Build of this document is running already; the Jump follows it.
+ *  - "queue": a Build of another document is running: once it ends, this
+ *    Jump builds its own document and jumps, as it does with none running.
  *  - "build": start the Build, then jump. With no target named, the Build
  *    resolves the document from the active file, as the Build button does.
  */
-export const needsBuildAction = ({ afterBuild, building }) => {
+export const needsBuildAction = ({ afterBuild, building, targetFile, runningTarget }) => {
     if (afterBuild)
         return "notice";
-    return building ? "follow" : "build";
+    if (!building)
+        return "build";
+    return targetFile && runningTarget && targetFile !== runningTarget ? "queue" : "follow";
 };
 /**
  * The viewer asks again, once the PDF a Build made is on screen, for the line

@@ -9,6 +9,7 @@ import {
 import {
   calculateZoomChange,
   clampZoomScale,
+  sharedZoomRange,
   wheelDeltaToZoomFactor,
 } from "./pdf-zoom-math.mjs";
 import {
@@ -24,6 +25,7 @@ import {
   liveHandoffSyncFor,
   livePaperPresentableFor,
   liveReaderPlace,
+  liveSyncOnLandingPage,
   resolveLiveViewportTarget,
   stepLiveViewportHandoff,
 } from "./app/pdf-live-handoff.js";
@@ -567,7 +569,10 @@ const initPdfViewer = () => {
     if (state.pageCount > 0) lastPageCount = state.pageCount;
   };
 
-  const clampScale = (value) => clampZoomScale(value, MIN_SCALE, MAX_SCALE);
+  // [min, max] scale: with a Live session, the widths both papers can show
+  // (sharedZoomRange; set once the viewer's widths can be read, below).
+  let zoomRange = () => [MIN_SCALE, MAX_SCALE];
+  const clampScale = (value) => clampZoomScale(value, ...zoomRange());
 
   const getZoomOrigin = (clientX, clientY) => {
     if (!scrollEl) return null;
@@ -589,7 +594,7 @@ const initPdfViewer = () => {
     if (!state.doc) return;
     if (!Number.isFinite(scaleFactor) || scaleFactor === 1) return;
     const base = state.scale || pdfViewer.currentScale || 1;
-    const zoom = calculateZoomChange(base, scaleFactor, MIN_SCALE, MAX_SCALE);
+    const zoom = calculateZoomChange(base, scaleFactor, ...zoomRange());
     if (zoom.scaleFactor === 1) return;
     state.scaleMode = "manual";
     pdfViewer.updateScale({
@@ -2538,6 +2543,9 @@ const initPdfViewer = () => {
     const view = state.doc ? pdfViewer.getPageView(Math.max(1, Math.min(state.doc.numPages, Number(pageNumber) || 1)) - 1) : null;
     return view?.viewport && pdfViewer.currentScale > 0 ? view.viewport.width / pdfViewer.currentScale : null;
   };
+  zoomRange = () => hasLiveSession()
+    ? sharedZoomRange(MIN_SCALE, MAX_SCALE, staticPaperWidths()?.fitPx, cssPerScaleOne(pdfViewer.currentPageNumber))
+    : [MIN_SCALE, MAX_SCALE];
   const carryLiveWidth = (center) => {
     if (!state.doc || !center || !Number.isFinite(liveToolbar.zoom)) return;
     // Live at its fit is this viewer at its fit (the same width, staticPaperWidths)
@@ -2664,7 +2672,7 @@ const initPdfViewer = () => {
     }
     pendingLiveSync = null;
     renderLiveToolbar();
-    postLive("goto-sync", payload);
+    postLive("goto-sync", liveSyncOnLandingPage(payload));
     return true;
   };
   let liveStatusMark = null;
@@ -3444,8 +3452,30 @@ const initPdfViewer = () => {
       postLive(action);
     }, true);
   };
-  routeLiveClick("pdf-zoom-in", "zoom-in");
-  routeLiveClick("pdf-zoom-out", "zoom-out");
+  // The Live frame's zoom buttons stop where this viewer's do (zoomRange):
+  // a step that would pass the limit sets the paper to the limit's width.
+  const routeLiveZoom = (id, action, factor) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("click", (event) => {
+      if (!isLive()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const css1 = cssPerScaleOne(liveViewportCenter?.page);
+      const paperPx = Number(liveViewportCenter?.paperPx);
+      const fitPx = staticPaperWidths()?.fitPx;
+      const [min, max] = zoomRange();
+      const next = css1 > 0 && paperPx > 0 ? paperPx / css1 * factor : NaN;
+      if (Number.isFinite(next) && fitPx > 0 && (next > max + 1e-3 || next < min - 1e-3)) {
+        const limit = next > max ? max : min;
+        if (Math.abs(paperPx / css1 - limit) > 1e-3) postLive("paper-width", { fitPx, paperPx: limit * css1 });
+        return;
+      }
+      postLive(action);
+    }, true);
+  };
+  routeLiveZoom("pdf-zoom-in", "zoom-in", 1.1);
+  routeLiveZoom("pdf-zoom-out", "zoom-out", 1 / 1.1);
   routeLiveClick("pdf-fit-width", "zoom-fit");
   routeLiveClick("pdf-fit-page", "zoom-fit");
   const routeLivePageStep = (id, delta) => {

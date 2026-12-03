@@ -11,6 +11,8 @@
 
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
+const { isUtf8 } = require("node:buffer");
 
 const IGNORED_DIRECTORIES = new Set([".git", ".tex64", "node_modules", ".swiftpm", ".next", "DerivedData"]);
 const SOURCE_RE = /\.(?:tex|ltx)$/i;
@@ -70,7 +72,9 @@ const mapSourceLine = (currentLines, builtLines, line, { maxCells = 4_000_000 } 
   return { line: clamp(prefix + 1 + before + 1), exact: false };
 };
 
-const createBuildSourceTracker = ({ fileSystem = fs, now = () => Date.now(), maxFiles = 400, maxBytes = 16 * 1024 * 1024 } = {}) => {
+const createBuildSourceTracker = ({
+  fileSystem = fs, now = () => Date.now(), maxFiles = 400, maxDirectories = 2000, maxBytes = 16 * 1024 * 1024,
+} = {}) => {
   // the Build running now: { rootPath, at, pdfPath (absolute, or null while not known) }
   let started = null;
   let settleWaiters = [];
@@ -89,7 +93,7 @@ const createBuildSourceTracker = ({ fileSystem = fs, now = () => Date.now(), max
     const found = [];
     const pending = [rootPath];
     let directories = 0;
-    while (pending.length && found.length < maxFiles && directories < 2000) {
+    while (pending.length && found.length < maxFiles && directories < maxDirectories) {
       const directory = pending.pop();
       directories += 1;
       let entries = [];
@@ -103,8 +107,55 @@ const createBuildSourceTracker = ({ fileSystem = fs, now = () => Date.now(), max
         }
       }
     }
-    return found;
+    return { found, truncated: pending.length > 0 || found.length >= maxFiles };
   };
+
+  // The sources the Build's SyncTeX names (what TeX read), under the
+  // workspace, spelled as the workspace lists them; null when it cannot be read.
+  const synctexSources = (synctexPath, rootPath) => new Promise((resolve) => {
+    const records = [];
+    let tail = "";
+    let settled = false;
+    let input;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      input?.destroy?.();
+      resolve(value);
+    };
+    try { input = fileSystem.createReadStream(synctexPath); } catch { finish(null); return; }
+    const stream = /\.gz$/i.test(synctexPath) ? input.pipe(zlib.createGunzip()) : input;
+    const take = (line) => { if (line.startsWith("Input:")) records.push(line); };
+    stream.on("data", (chunk) => {
+      const lines = (tail + chunk.toString("latin1")).split("\n");
+      tail = lines.pop();
+      lines.forEach(take);
+    });
+    stream.on("end", () => { take(tail); finish(records); });
+    stream.on("error", () => finish(null));
+    input.on("error", () => finish(null));
+  }).then((records) => {
+    if (!records) return null;
+    const real = (file) => { try { return fileSystem.realpathSync.native(file); } catch { return null; } };
+    const realRoot = real(rootPath) ?? path.resolve(rootPath);
+    const sources = [];
+    for (const record of records) {
+      const separator = record.indexOf(":", 6);
+      if (separator <= 6) continue;
+      const raw = record.slice(separator + 1).trim();
+      const bytes = Buffer.from(raw, "latin1");
+      const name = isUtf8(bytes) ? bytes.toString("utf8") : raw;
+      if (!name || !SOURCE_RE.test(name)) continue;
+      // (\input{Chapter} of chapter.tex, or a name in another Unicode form:
+      // the file's own spelling, as the workspace lists it)
+      const onDisk = real(path.resolve(path.dirname(synctexPath), name));
+      const relative = onDisk ? path.relative(realRoot, onDisk) : null;
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
+      const file = path.join(rootPath, relative);
+      if (!sources.includes(file)) sources.push(file);
+    }
+    return sources;
+  });
 
   // The sources as the Build read them: a file not written since the Build
   // started holds what TeX read. One written meanwhile is not known.
@@ -118,7 +169,11 @@ const createBuildSourceTracker = ({ fileSystem = fs, now = () => Date.now(), max
     const files = new Map();
     const changed = new Set();
     let bytes = 0;
-    for (const file of await listSources(rootPath)) {
+    const listed = await listSources(rootPath);
+    // A workspace past the walk's limits: what the Build read comes first, so
+    // the document Jump is asked about is never the one left out.
+    const read = listed.truncated ? await synctexSources(synctexPath, rootPath) ?? [] : [];
+    for (const file of [...new Set([...read, ...listed.found])]) {
       const before = statOrNull(file);
       if (!before || before.mtimeMs > startedAt) { changed.add(file); continue; }
       if (bytes + before.size > maxBytes) { changed.add(file); continue; }

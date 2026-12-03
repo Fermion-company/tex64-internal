@@ -373,3 +373,24 @@ test("the frame's word on the acknowledged point decides over its word on the sh
   const { tokenPointShown, ...older } = drifted;
   assert.equal(step({ sync: sync(5) }, older, { now: 2, presentable: true, authoritative: true }).done, true);
 });
+
+test("a Jump to a paragraph that runs on to the next page marks only the landing page in the Live frame (#133)", () => {
+  const { liveSyncOnLandingPage } = exported;
+  const jump = {
+    page: 4, x: 72, y: 700, blockX: 72, blockY: 690, blockWidth: 400, blockHeight: 60,
+    blocks: [
+      { x: 72, y: 690, width: 400, height: 30, page: 4 },
+      { x: 72, y: 720, width: 300, height: 30, page: 4 },
+      { x: 72, y: 72, width: 400, height: 90, page: 5 },
+    ],
+  };
+  assert.deepEqual(liveSyncOnLandingPage(jump).blocks, jump.blocks.slice(0, 2));
+  // one rectangle left: the single block of that page stands for it
+  const single = liveSyncOnLandingPage({ ...jump, blocks: [jump.blocks[0], jump.blocks[2]] });
+  assert.equal("blocks" in single, false);
+  assert.deepEqual([single.blockX, single.blockY, single.blockHeight], [72, 690, 60]);
+  // rectangles of one page (no page named) pass as they are
+  const plain = { page: 2, blocks: [{ x: 1, y: 2, width: 3, height: 4 }, { x: 1, y: 9, width: 3, height: 4 }] };
+  assert.equal(liveSyncOnLandingPage(plain), plain);
+  assert.equal(liveSyncOnLandingPage(jump).page, 4);
+});

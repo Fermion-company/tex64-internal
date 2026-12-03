@@ -179,9 +179,15 @@ export const initBuildOpsUi = (context, deps) => {
         return (_a = deps.getEditorGroups().find((group) => group.key !== active.key)) !== null && _a !== void 0 ? _a : active;
     };
     const handleBuildPreviewState = (payload) => {
-        if (payload.state === "building")
+        if (payload.state === "building") {
             buildHasPreviousPdf = payload.previousPdf === true && Boolean(payload.pdfPath);
+            runningBuildTarget = typeof payload.targetFile === "string" && payload.targetFile ? payload.targetFile : null;
+        }
+        else
+            runningBuildTarget = null;
     };
+    // The document the running Build typesets (main names it as the Build starts).
+    let runningBuildTarget = null;
     // The Live paper is on screen in a viewer (not a static PDF held under it).
     const livePaperShown = () => deps.getEditorGroups().some((group) => { var _a, _b; return group.viewer.getViewerMode() === "pdf" && ((_b = (_a = group.viewer).livePaperShown) === null || _b === void 0 ? void 0 : _b.call(_a)) === true; });
     // The Build running now had a PDF before it (jump-build-rules.ts).
@@ -365,6 +371,7 @@ export const initBuildOpsUi = (context, deps) => {
             line,
             column,
             afterBuild: options.afterBuild === true,
+            requeued: options.requeued === true,
         });
         synctexForwardInFlight = {
             requestId,
@@ -521,6 +528,9 @@ export const initBuildOpsUi = (context, deps) => {
     let chooserDialog = null;
     // A Jump whose document had no PDF yet: the Build it started, and the file
     // to jump from once that Build succeeds.
+    // `queued`: the Build running was another document's; this Jump builds its
+    // own once that one ends. `requeued`: this Jump has already been asked again
+    // once after a Build of another document (it is not asked a second time).
     let pendingJumpAfterBuild = null;
     const resumeJumpAfterBuild = (state) => {
         var _a;
@@ -534,11 +544,21 @@ export const initBuildOpsUi = (context, deps) => {
             return;
         }
         pendingJumpAfterBuild = null;
-        if (state !== "success" || ((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== pending.workspaceKey)
+        if (((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== pending.workspaceKey)
             return;
         const built = deps.getLastBuildMainFile();
-        // (no target: the Build resolved the document itself)
-        if (built && pending.target && built !== pending.target)
+        // The Build that ended was another document's (whether it succeeded or
+        // not): ask again, as a Jump with no Build running; one without a PDF
+        // builds its own document now. Once, so two names for one document
+        // cannot keep building it.
+        const another = pending.queued || (state === "success" && built && pending.target && built !== pending.target);
+        if (another) {
+            if (state !== "idle" && !pending.requeued) {
+                window.setTimeout(() => requestSynctexForward(pending.path, { fallbackToTop: true, source: "manual", requeued: true }), 0);
+            }
+            return;
+        }
+        if (state !== "success")
             return;
         window.setTimeout(() => requestSynctexForward(pending.path, { fallbackToTop: true, source: "manual", afterBuild: true }), 0);
     };
@@ -988,6 +1008,7 @@ export const initBuildOpsUi = (context, deps) => {
                 afterBuild: payloadMeta.afterBuild,
                 building: currentBuildState === "building",
                 targetFile,
+                runningTarget: runningBuildTarget,
             });
             if (action === "notice") {
                 // That Build succeeded and still left no PDF with SyncTeX where Jump
@@ -995,14 +1016,17 @@ export const initBuildOpsUi = (context, deps) => {
                 // another Build would only end here again, and again.
                 showSynctexNotice(synctexErrorNotice("SyncTeX data was not found.").message, "error");
             }
-            else if (action === "follow") {
-                // A Build is running already (this file's document had no PDF yet):
-                // the Jump follows it, from the PDF it makes.
+            else if (action === "follow" || action === "queue") {
+                // A Build is running already: this file's document (it had no PDF
+                // yet), and the Jump follows it, from the PDF it makes; or another
+                // document's, and the Jump builds its own once that one ends.
                 pendingJumpAfterBuild = {
                     path: payloadMeta.path,
                     target: targetFile || null,
                     workspaceKey: (_k = (_j = deps.getWorkspaceRootKey) === null || _j === void 0 ? void 0 : _j.call(deps)) !== null && _k !== void 0 ? _k : null,
                     started: true,
+                    queued: action === "queue",
+                    requeued: payloadMeta.requeued === true,
                 };
             }
             else if (action === "build") {
@@ -1011,6 +1035,7 @@ export const initBuildOpsUi = (context, deps) => {
                     target: targetFile || null,
                     workspaceKey: (_m = (_l = deps.getWorkspaceRootKey) === null || _l === void 0 ? void 0 : _l.call(deps)) !== null && _m !== void 0 ? _m : null,
                     started: false,
+                    requeued: payloadMeta.requeued === true,
                 };
                 void startBuild(targetFile || undefined);
             }
