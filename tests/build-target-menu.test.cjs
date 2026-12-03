@@ -34,7 +34,7 @@ const openPage = async (t, { width = 1280, height = 220, theme: mode = "dark", l
   await page.evaluate(({ sources, locale }) => {
     const noop = () => {};
     const stubs = {
-      i18n: { uiText: (en, ja) => (window.locale === "ja" && ja ? ja : en), getUiLocale: () => window.locale },
+      i18n: { uiText: (en, ja) => (window.locale === "ja" && ja ? ja : en), getUiLocale: () => window.locale, setLocalizedAttribute: (el, name, value) => el.setAttribute(name, value) },
       "collab/session": { collabSession: { getState: () => ({ active: false }), onChange: () => noop } },
       "build-log-view": { countMarkedLines: () => 0, renderBuildLog: () => null, segmentBuildLog: () => [] },
       "editor-notice": { hideEditorNotice: noop, showEditorNotice: noop },

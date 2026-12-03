@@ -1,7 +1,7 @@
 import type { FormatTarget } from "./editor-session/types.js";
 import { isTexFilePath } from "./files.js";
 import type { AppContext } from "./context.js";
-import { onUiLocaleChange, uiText } from "./i18n.js";
+import { onUiLocaleChange, setLocalizedAttribute, uiText } from "./i18n.js";
 import { countMarkedLines, renderBuildLog, segmentBuildLog } from "./build-log-view.js";
 import type {
   BuildState,
@@ -308,11 +308,13 @@ export const initBuildOpsUi = (
     buildButton.disabled = false;
     buildButton.classList.toggle("is-busy", busy);
     buildButton.setAttribute("aria-busy", String(busy));
-    buildButton.setAttribute("aria-label", name);
+    // (through the locale layer: it rewrites title and aria-label from the
+    // source it recorded, which would put the markup's "Build" back)
+    setLocalizedAttribute(buildButton, "aria-label", name);
     if (busy) buildButton.dataset.progressPhase = buildProgressPhase;
     else delete buildButton.dataset.progressPhase;
     const target = !busy ? currentTargetChoices()?.current : null;
-    buildButton.title = target ? `${uiText("Build target", "ビルド対象")}: ${target}` : name;
+    setLocalizedAttribute(buildButton, "title", target ? `${uiText("Build target", "ビルド対象")}: ${target}` : name);
     renderTargetControl(busy);
   };
   // (the tooltip's words follow the app's language)
