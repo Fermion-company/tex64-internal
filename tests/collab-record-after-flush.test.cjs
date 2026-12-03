@@ -101,3 +101,23 @@ test("a session that ends records the versions that waited, then its last one", 
   assert.deepEqual(labels, ["Collaboration joined", "Collaboration ended"]);
   for (const version of recorded.slice(before)) assert.equal(version.notes, "Line one. typed\nValue: 20.\n");
 });
+
+test("a quit that drained the shared files records the versions that waited; a failing write is logged once", async (t) => {
+  const { host, hostRoot, recorded } = await session(t);
+  const before = recorded.length;
+  const warnings = [];
+  t.mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
+  fs.chmodSync(hostRoot, 0o555);
+  await host.autoRecord(host.session, "join");
+  await new Promise((resolve) => setTimeout(resolve, 400)); // several retries
+  assert.equal(warnings.filter((line) => line.includes("write failed")).length, 1, "said once");
+  fs.chmodSync(hostRoot, 0o755);
+  // Quit: main drains, then tears the session down (no leave())
+  host.session.recordTimer && clearTimeout(host.session.recordTimer);
+  host.session.recordTimer = null;
+  assert.equal(await host.drain(), true);
+  host.teardown(host.session);
+  await waitFor(() => recorded.length > before, 4000, "the waiting version");
+  assert.match(recorded.at(-1).label, /joined/);
+  assert.equal(recorded.at(-1).notes, "Line one. typed\nValue: 20.\n");
+});

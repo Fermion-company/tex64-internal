@@ -325,13 +325,20 @@ class DiskSync {
         }
         return;
       }
-      console.warn("[collab] write failed", docId, error?.message || error);
+      // (said once for as long as it fails the same way: a version waiting
+      // for this write asks again every few seconds)
+      const reason = error?.message || String(error);
+      if (entry.lastFailure !== reason) console.warn("[collab] write failed", docId, reason);
+      entry.lastFailure = reason;
       // A failed write answers a waiting flush as well: the doc is still
       // dirty, so that flush reports the failure now, not at its timeout.
       settleWaiters(entry, false);
       this.deps.onError?.(docId, error);
     } finally {
-      if (this.docs.get(docId) === entry && !entry.dirty) settleWaiters(entry, true);
+      if (this.docs.get(docId) === entry && !entry.dirty) {
+        entry.lastFailure = null;
+        settleWaiters(entry, true);
+      }
     }
   }
 

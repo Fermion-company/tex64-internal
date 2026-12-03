@@ -600,6 +600,18 @@ class CollabHub extends EventEmitter {
     clearTimeout(session.commentsTimer);
     clearTimeout(session.recordTimer);
     session.recordTimer = null;
+    // Versions still waiting when the session ends without leave() (a quit,
+    // which drained the shared files first): recorded if those files did
+    // reach the disk, else they would say something the disk does not hold.
+    const waiting = session.pendingRecords?.splice(0) ?? [];
+    const written = ![...(session.diskSync.docs?.values?.() ?? [])].some((entry) => entry.dirty);
+    if (waiting.length && written) {
+      void (async () => {
+        for (const label of waiting) {
+          try { await this.deps.recordVersion?.(label); } catch { /* a busy lease skips it */ }
+        }
+      })();
+    }
     session.diskSync.stop();
     try {
       session.transport?.close();
