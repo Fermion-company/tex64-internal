@@ -35,14 +35,12 @@ export const dropNonEnvironmentItems = <T>(items: T[], textBeforeCaret: string):
 
 // Arguments that take a name the document or the disk already has: an
 // environment, a label, a citation key, a file. A user snippet expanded there
-// would put its body inside the braces, so snippets are not offered. Only the
-// arguments that hold that name: the text of \href{url}{text} and of
-// \hyperref[label]{text}, and what follows \begin{tabular}, are text
-// (tex64-internal #134).
-const FIRST_ARGUMENT_COMMANDS = [
+// would put its body inside the braces, so snippets are not offered.
+const NAME_ARGUMENT_COMMANDS = [
   "begin",
   "end",
-  "(?!hyperref\\b)[A-Za-z]*ref", // \ref \eqref \pageref \autoref \cref \Cref \vref \nameref \labelcref \href …
+  "[A-Za-z]*ref", // \ref \eqref \pageref \autoref \cref \Cref \vref \nameref \labelcref …
+  "[A-Za-z]*cite[A-Za-z]*", // \cite \citep \citet \parencite \textcite \autocite \nocite \citeauthor …
   "input",
   "include",
   "includeonly",
@@ -50,27 +48,28 @@ const FIRST_ARGUMENT_COMMANDS = [
   "includepdf",
   "includestandalone",
   "subfile",
+  "import",
+  "subimport",
+  "inputfrom",
+  "subinputfrom",
+  "includefrom",
+  "subincludefrom",
   "bibliography",
   "addbibresource",
   "lstinputlisting",
   "verbatiminput",
   "inputminted",
 ];
-// A directory, then a file.
-const TWO_PATH_COMMANDS = ["import", "subimport", "inputfrom", "subinputfrom", "includefrom", "subincludefrom"];
-// Each braced argument is a key list (\cites{a}{b}).
-const CITE_COMMAND = "[A-Za-z]*cite[A-Za-z]*"; // \cite \citep \citet \parencite \textcite \autocite \nocite \citeauthor …
-const BRACKETS = "(?:\\[[^\\]]*\\])*";
-const NAME_ARGUMENT_CONTEXT = new RegExp([
-  `\\\\(?:${FIRST_ARGUMENT_COMMANDS.join("|")})\\*?${BRACKETS}\\{[^{}]*$`,
-  `\\\\(?:${TWO_PATH_COMMANDS.join("|")})\\*?${BRACKETS}(?:\\{[^{}]*\\})?\\{[^{}]*$`,
-  `\\\\${CITE_COMMAND}\\*?(?:${BRACKETS}\\{[^{}]*\\})*${BRACKETS}\\{[^{}]*$`,
-  // \hyperref{url}{category}{name}{text}: the URL; its [label] form takes text
-  "\\\\hyperref\\{[^{}]*$",
-].join("|"));
+const NAME_ARGUMENT_CONTEXT = new RegExp(
+  `\\\\(?:${NAME_ARGUMENT_COMMANDS.join("|")})\\*?(?:\\[[^\\]]*\\])*(?:\\{[^{}]*\\})*\\{[^{}]*$`
+);
+// The text a link shows is text (tex64-internal #134): the second argument of
+// \href{url}{…} and the argument of \hyperref[label]{…}. Everything else the
+// rule above leaves out stays out.
+const LINK_TEXT_CONTEXT = /\\(?:href\*?(?:\[[^\]]*\])*\{[^{}]*\}|hyperref\*?\[[^\]]*\])\{[^{}]*$/;
 
 export const isNameArgumentContext = (textBeforeCaret: string): boolean =>
-  NAME_ARGUMENT_CONTEXT.test(textBeforeCaret);
+  !LINK_TEXT_CONTEXT.test(textBeforeCaret) && NAME_ARGUMENT_CONTEXT.test(textBeforeCaret);
 
 // monaco drops an item without a label with a console warning
 // ("did IGNORE invalid completion item"); texlab can send one in \ref{…} and
