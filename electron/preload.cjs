@@ -2,14 +2,25 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 // A window opened with File > New Window has its own storage; it starts from
 // the settings of the window it was opened from (main hands them over once).
+// The first window instead takes the preferences such windows changed before
+// they closed, where its own change of that preference is not later
+// (window-preferences.cjs; the times are stamped by preference-times.ts).
 try {
-  const seed = ipcRenderer.sendSync("tex64:windowSettingsSeed");
+  const timesKey = "tex64.preferences.writtenAt.v1";
+  const seed = ipcRenderer.sendSync("tex64:windowSettingsSeed", localStorage.getItem(timesKey));
   if (Array.isArray(seed)) {
     for (const entry of seed) {
       if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {
         localStorage.setItem(entry[0], entry[1]);
       }
     }
+  } else if (seed && Array.isArray(seed.apply) && seed.times && typeof seed.times === "object") {
+    for (const [key, value] of seed.apply) {
+      if (typeof key !== "string") continue;
+      if (typeof value === "string") localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    }
+    localStorage.setItem(timesKey, JSON.stringify(seed.times));
   }
 } catch {
   // Default settings.
