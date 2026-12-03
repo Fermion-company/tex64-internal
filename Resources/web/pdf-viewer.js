@@ -2066,7 +2066,8 @@ const initPdfViewer = () => {
         // (Live shows a width the reader chose: it keeps it; at its fit it follows the pane)
         const livePx = Number(liveViewportCenter?.paperPx);
         const zoomed = isLive() && Math.abs(liveToolbar.zoom - 1) > 0.005 && livePx > 0;
-        postLive("paper-width", { fitPx: widths.fitPx, ...(zoomed ? { paperPx: livePx } : isLive() ? {} : widths) });
+        const { paperPx: staticPx, ...fitAndRange } = widths;
+        postLive("paper-width", { ...fitAndRange, ...(zoomed ? { paperPx: livePx } : isLive() || !(staticPx > 0) ? {} : { paperPx: staticPx }) });
       }));
     }).observe(scrollEl);
   }
@@ -2525,10 +2526,17 @@ const initPdfViewer = () => {
     if (!state.doc || !scrollEl) return null;
     const fitPx = scrollEl.clientWidth - (pdfViewer.removePageBorders ? 0 : 40);
     if (!(fitPx > 0)) return null;
-    if (state.scaleMode === "fit-width") return { fitPx, paperPx: fitPx };
     const view = pdfViewer.getPageView(Math.max(1, Number(pdfViewer.currentPageNumber) || 1) - 1);
     const paperPx = Number(view?.viewport?.width);
-    return paperPx > 0 ? { fitPx, paperPx } : { fitPx };
+    // The widths this viewer can draw (MIN_SCALE … MAX_SCALE of the page at
+    // 100 %): the frame keeps its own pinch and Cmd+wheel zoom inside them,
+    // so a paper zoomed on Live is never wider or narrower than the PDF can
+    // be when the surfaces switch.
+    const scale = Number(pdfViewer.currentScale);
+    const unitPx = paperPx > 0 && scale > 0 ? paperPx / scale : 0;
+    const range = unitPx > 0 ? { minPaperPx: unitPx * MIN_SCALE, maxPaperPx: unitPx * MAX_SCALE } : {};
+    if (state.scaleMode === "fit-width") return { fitPx, paperPx: fitPx, ...range };
+    return paperPx > 0 ? { fitPx, paperPx, ...range } : { fitPx };
   };
   // The static cover uses the old page point. The rebuilding frame can
   // recover the reader's text in the new pagination.
