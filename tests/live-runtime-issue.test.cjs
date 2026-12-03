@@ -68,3 +68,30 @@ test("viewer accepts structured boot errors only from its current PDF session an
   send(error);
   assert.equal(errors.at(-1), null);
 });
+
+test("a failed Build's errors go once another document is edited, and stay while its own is (#145)", () => {
+  const p = proxy();
+  const error = { severity: "error", message: "chapters/ch1.tex:1: LaTeX Error: Missing \\begin{document}." };
+  // a chapter built on its own by mistake
+  p.updateIssuesProxy(0, "Building...", "info", []);
+  p.noteFailedBuild("chapters/ch1.tex");
+  p.updateIssuesProxy(1, error.message, "error", [error]);
+  p.setLiveRuntimeError("preview-startup", "Close the formula with $.");
+  p.documentEdited("chapters/ch1.tex");
+  assert.deepEqual(p.updates.at(-1).issues.map(({ message }) => message), [error.message, "Close the formula with $."]);
+  p.documentEdited(undefined); // ownership not known yet
+  assert.equal(p.updates.at(-1).issues.length, 2);
+  // editing the document that reads it
+  p.documentEdited("main.tex");
+  assert.deepEqual(p.updates.at(-1).issues.map(({ message }) => message), ["Close the formula with $."], "Live's own reason stays");
+  assert.equal(p.updates.at(-1).status, "info");
+  // a failed Build of the document being edited keeps its errors
+  p.noteFailedBuild("main.tex");
+  p.updateIssuesProxy(1, error.message, "error", [error]);
+  p.documentEdited("main.tex");
+  assert.equal(p.updates.at(-1).issues[0].message, error.message);
+  // issues that are not a failed Build's are never taken down this way
+  p.updateIssuesProxy(1, "Saving failed.", "error", [{ severity: "error", message: "Saving failed." }]);
+  p.documentEdited("other.tex");
+  assert.equal(p.updates.at(-1).issues[0].message, "Saving failed.");
+});

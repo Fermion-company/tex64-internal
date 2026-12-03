@@ -14,6 +14,14 @@ export const createIssuesProxy = (onUpdate) => {
         count: 0, summary: "", status: "info", issues: [],
     };
     const liveErrors = new Map();
+    // The document of the failed Build whose errors are shown (tex64-internal
+    // #145). A failed Build's errors are about that document: a chapter built
+    // on its own by mistake fails for want of \documentclass, and its errors
+    // stayed on the problems list (and the count beside Build) while the
+    // document that reads the chapter was being edited and typeset. Editing
+    // another document takes them down; editing that one keeps them.
+    let failedBuildOf = null;
+    let failedBuildNext = null;
     const publish = () => {
         const message = liveErrors.values().next().value;
         const extra = message && !base.issues.some(issue => issue.message === message)
@@ -48,15 +56,33 @@ export const createIssuesProxy = (onUpdate) => {
                 : [];
         const normalizedCount = count > 0 ? Math.max(count, normalizedIssues.length) : normalizedIssues.length;
         base = { count: normalizedCount, summary, status, issues: normalizedIssues };
+        // (main reports a failed Build, then its issues)
+        failedBuildOf = status === "error" ? failedBuildNext : null;
+        failedBuildNext = null;
+        publish();
+    };
+    /** A Build of `document` failed; the issues main sends next are its. */
+    const noteFailedBuild = (document) => {
+        failedBuildNext = document || null;
+    };
+    /** `document` (the one the edited file belongs to) was edited. */
+    const documentEdited = (document) => {
+        if (!failedBuildOf || !document || document === failedBuildOf)
+            return;
+        failedBuildOf = null;
+        base = { count: 0, summary: "", status: "info", issues: [] };
         publish();
     };
     return {
         updateIssuesProxy,
         resetWorkspace: () => {
             liveErrors.clear();
+            failedBuildNext = null;
             updateIssuesProxy(0, "", "info", []);
         },
         setLiveRuntimeError,
+        noteFailedBuild,
+        documentEdited,
         getLastIssueSnapshot: () => lastIssueSnapshot,
     };
 };

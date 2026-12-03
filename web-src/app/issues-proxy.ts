@@ -36,6 +36,14 @@ export const createIssuesProxy = (onUpdate: UpdateIssuesFn) => {
     count: 0, summary: "", status: "info", issues: [],
   };
   const liveErrors = new Map<string, string>();
+  // The document of the failed Build whose errors are shown (tex64-internal
+  // #145). A failed Build's errors are about that document: a chapter built
+  // on its own by mistake fails for want of \documentclass, and its errors
+  // stayed on the problems list (and the count beside Build) while the
+  // document that reads the chapter was being edited and typeset. Editing
+  // another document takes them down; editing that one keeps them.
+  let failedBuildOf: string | null = null;
+  let failedBuildNext: string | null = null;
   const publish = () => {
     const message = liveErrors.values().next().value as string | undefined;
     const extra: IssueItem[] = message && !base.issues.some(issue => issue.message === message)
@@ -75,6 +83,22 @@ export const createIssuesProxy = (onUpdate: UpdateIssuesFn) => {
     const normalizedCount =
       count > 0 ? Math.max(count, normalizedIssues.length) : normalizedIssues.length;
     base = { count: normalizedCount, summary, status, issues: normalizedIssues };
+    // (main reports a failed Build, then its issues)
+    failedBuildOf = status === "error" ? failedBuildNext : null;
+    failedBuildNext = null;
+    publish();
+  };
+
+  /** A Build of `document` failed; the issues main sends next are its. */
+  const noteFailedBuild = (document: string | null) => {
+    failedBuildNext = document || null;
+  };
+
+  /** `document` (the one the edited file belongs to) was edited. */
+  const documentEdited = (document: string | null | undefined) => {
+    if (!failedBuildOf || !document || document === failedBuildOf) return;
+    failedBuildOf = null;
+    base = { count: 0, summary: "", status: "info", issues: [] };
     publish();
   };
 
@@ -82,9 +106,12 @@ export const createIssuesProxy = (onUpdate: UpdateIssuesFn) => {
     updateIssuesProxy,
     resetWorkspace: () => {
       liveErrors.clear();
+      failedBuildNext = null;
       updateIssuesProxy(0, "", "info", []);
     },
     setLiveRuntimeError,
+    noteFailedBuild,
+    documentEdited,
     getLastIssueSnapshot: () => lastIssueSnapshot,
   };
 };

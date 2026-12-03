@@ -24,7 +24,7 @@ export const initBridgeHandlers = (deps) => {
     let externalWorkspaceGeneration;
     let buildSourceWarning = null;
     bridgeWindow.tex64SetBuildState = (payload) => {
-        var _a, _b, _c, _d, _e, _f;
+        var _a, _b, _c, _d, _e, _f, _g, _h, _j;
         updatePdfSourceState(payload.pdfSourceState);
         if (payload.state === "building")
             buildSourceWarning = null;
@@ -42,8 +42,12 @@ export const initBridgeHandlers = (deps) => {
         if (detail.sourceChanged)
             buildSourceWarning =
                 "Sources changed during the build. The saved PDF is from an earlier version; build again to update it.";
+        // Only a Build that succeeded becomes the document last built (Live, Jump
+        // and Build from a non-TeX tab follow it); a failed one never does.
         if (payload.state === "success" && payload.targetFile && !payload.requestId)
             (_f = (_e = deps.build).setBuildTarget) === null || _f === void 0 ? void 0 : _f.call(_e, payload.targetFile);
+        if (payload.state === "failed" && !payload.requestId)
+            (_h = (_g = deps.build).noteFailedBuild) === null || _h === void 0 ? void 0 : _h.call(_g, (_j = payload.targetFile) !== null && _j !== void 0 ? _j : null);
         deps.build.setBuildState(payload.state, payload.message);
     };
     bridgeWindow.tex64UpdateIssues = (payload) => {

@@ -135,6 +135,8 @@ type BridgeHandlersDeps = {
     }) => void;
     setBuildState: (state: BuildState, message?: string) => void;
     setBuildTarget?: (path: string) => void;
+    /** A Build of this document failed (its issues follow). */
+    noteFailedBuild?: (path: string | null) => void;
     chooseBuildTarget?: (payload: { requested: string | null; candidates: string[] }) => void;
     handleFormatResult: (payload: {
       path: string;
@@ -380,7 +382,10 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
     window.dispatchEvent(new CustomEvent("tex64:build-state", { detail }));
     if (detail.sourceChanged) buildSourceWarning =
       "Sources changed during the build. The saved PDF is from an earlier version; build again to update it.";
+    // Only a Build that succeeded becomes the document last built (Live, Jump
+    // and Build from a non-TeX tab follow it); a failed one never does.
     if (payload.state === "success" && payload.targetFile && !payload.requestId) deps.build.setBuildTarget?.(payload.targetFile);
+    if (payload.state === "failed" && !payload.requestId) deps.build.noteFailedBuild?.(payload.targetFile ?? null);
     deps.build.setBuildState(payload.state, payload.message);
   };
 

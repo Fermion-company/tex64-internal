@@ -176,6 +176,7 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
     starts: () => starts,
     shown, status,
     health: () => polls.get(2000)(),
+    buildState: (detail) => listeners.get("tex64:build-state")({ detail }),
     buildSuccess: () => listeners.get("tex64:build-state")({ detail: {
       state: "success", workspaceRoot: "/project", targetFile: group.currentFilePath,
     } }),
@@ -526,4 +527,33 @@ test("an engine that ran the document and is lost once is started again at once"
     assert.equal(h.starts(), startsBefore + loss + 1);
     assert.equal(h.shown.at(-1), "http://preview");
   }
+});
+
+// tex64-internal #145: a chapter built on its own by mistake fails; the
+// document that reads it stays the one Live typesets, with its paper.
+test("a failed Build of a chapter on its own changes neither Live's document nor its paper", async () => {
+  const h = await setup({ initialPath: "/project/chapters/ch1.tex", documentResolution: {
+    getRootFile: () => null,
+    getDocumentFor: (path) => (path === "/project/chapters/ch1.tex" ? "/project/main.tex" : path),
+    getLastBuildTarget: () => "/project/main.tex",
+  } });
+  assert.equal(h.shown.at(-1), "http://preview");
+  const startsBefore = h.starts();
+  const build = (state) => h.buildState({ state, workspaceRoot: "/project", targetFile: "chapters/ch1.tex", pdfPath: "chapters/ch1.pdf" });
+  build("building");
+  build("failed");
+  h.type("Chapter textx", [12, 0, "x"]);
+  h.poll();
+  await h.clock.advance(50);
+  h.switchFile("/project/main.tex", "\\documentclass{article}\\begin{document}\\input{chapters/ch1}\\end{document}");
+  h.poll();
+  await h.clock.advance(50);
+  h.type("\\documentclass{article}\\begin{document}\\input{chapters/ch1} more\\end{document}", [56, 0, " more"]);
+  await h.clock.advance(50);
+  for (const push of h.pushes) assert.equal(push.payload.rootFile, "/project/main.tex");
+  // both keystrokes went to the engine as edits of the same document
+  assert.deepEqual(h.edits.map((edit) => sentChanges(edit)[0].path), ["/project/chapters/ch1.tex", "/project/main.tex"]);
+  assert.equal(h.starts(), startsBefore, "the engine was not restarted");
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.pdfCompiles.length, 0);
 });

@@ -579,6 +579,12 @@ export const initMain = () => {
     lastBuildMainFile = path;
     documentOwners.clear();
   };
+  // A failed Build's errors go once another document is edited (issues-proxy.ts).
+  window.addEventListener("tex64:dirty-state-changed", () => {
+    const path = editorSession?.getActiveGroup?.().currentFilePath;
+    if (!path || !/\.tex$/i.test(path)) return;
+    issuesProxy.documentEdited(documentOwnerOf(path));
+  });
   let blockPreviewActive = false;
   let activeBlockOriginalSnippet: string | null = null;
   let activeBlockEditMode: BlockEditMode = "none";
@@ -1563,6 +1569,7 @@ export const initMain = () => {
       handleBuildPreviewState: (payload) => buildOps.handleBuildPreviewState(payload),
       setBuildState: (state, message) => buildOps.setBuildState(state, message),
       setBuildTarget: (path) => noteBuildTarget(path),
+      noteFailedBuild: (path) => issuesProxy.noteFailedBuild(path),
       chooseBuildTarget: (payload) => buildOps.chooseBuildTarget(payload),
       handleFormatResult: (payload) => buildOps.handleFormatResult(payload),
       handleBuildLog: (log) => buildOps.handleBuildLog(log),

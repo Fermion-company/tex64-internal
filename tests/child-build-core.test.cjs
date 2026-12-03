@@ -207,3 +207,22 @@ test("Build and Jump keep the release choice for a self-compilable subfile", asy
   await core.handleBuild("book/sub.tex", { pdfViewerMode: "none" });
   assert.equal((await core.resolveJumpDocument("book/sub.tex")).targetFile, "book/sub.tex");
 });
+
+// tex64-internal #145: a chapter built on its own by mistake (Build's menu
+// names any .tex file) fails for want of \documentclass. It becomes neither
+// the document last built nor the one Jump and Live follow for that chapter.
+test("a failed Build of a chapter on its own leaves the document last built and Jump's document as they were", async () => {
+  const { core, workspace, buildService, events, success } = setup();
+  buildService.build = async (_cwd, target, _engine, profile) => success(target, profile);
+  await core.handleBuild("book/main.tex", { exactTarget: true, pdfViewerMode: "tab" });
+  const before = await core.resolveJumpDocument("book/child.tex");
+  assert.equal(before.targetFile, "book/main.tex");
+  buildService.build = async () => ({ kind: "failure", summary: "Build failed.", log: "",
+    issues: [{ severity: "error", message: "Missing \\begin{document}.", file: "book/child.tex", line: 1 }] });
+  await core.handleBuild("book/child.tex", { exactTarget: true, pdfViewerMode: "tab" });
+  assert.equal(events.at(-1).state, "failed");
+  assert.equal(events.at(-1).targetFile, "book/child.tex");
+  assert.deepEqual(workspace.getRecentBuildTargets(), ["book/main.tex"]);
+  assert.deepEqual(await core.resolveJumpDocument("book/child.tex"), before);
+  assert.equal(await workspace.resolveBuildTarget("book/child.tex"), "book/main.tex");
+});
