@@ -466,20 +466,47 @@ const pollFor = async (h, ms) => {
   }
 };
 
-test("an engine that cannot start is tried three times, says why, and waits for a change", async () => {
+test("an engine that cannot start is tried three times, says why, then once every five minutes without a word", async () => {
   const h = await setup({ ready: false, failingStart: { ok: false, error: "tdom engine failed to start — boom" } });
-  await pollFor(h, 10 * 60_000);
-  const firstStarts = h.starts();
-  assert.ok(firstStarts <= 3, `started ${firstStarts} times in ten minutes`);
+  await pollFor(h, 4 * 60_000);
+  assert.equal(h.starts(), 3, "three tries, then the stop");
   assert.match(h.errors.at(-1), /could not start\. tdom engine failed to start — boom/);
+  const said = h.errors.length;
+  await pollFor(h, 6 * 60_000);
+  assert.equal(h.starts(), 4, "one slow retry in the next five minutes");
+  assert.equal(h.errors.length, said, "silent");
   assert.equal(h.pushes.length, 0);
-  // installing what was missing tries again
+  // the cause went away: the next slow retry starts Live, and it is quiet again
   h.failStart(null);
-  h.api.environmentInstalled();
-  await pollFor(h, 1000);
-  assert.equal(h.starts(), firstStarts + 1);
+  await pollFor(h, 5 * 60_000);
+  assert.equal(h.starts(), 5);
   assert.equal(h.shown.at(-1), "http://preview");
   assert.equal(h.errors.at(-1), null);
+});
+
+test("after the stop, installing TeX, a Build of the document or a saved source tries again at once", async () => {
+  const h = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(h, 60_000);
+  assert.equal(h.starts(), 3);
+  h.failStart(null);
+  h.buildState({ state: "success", workspaceRoot: "/project", targetFile: "main.tex" });
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), 4, "a successful Build of the stopped document");
+  assert.equal(h.shown.at(-1), "http://preview");
+
+  const saved = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(saved, 60_000);
+  saved.failStart(null);
+  saved.api.sourceSaved("/project/preamble.sty");
+  await pollFor(saved, 1000);
+  assert.equal(saved.starts(), 4, "a saved source file");
+
+  const installed = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(installed, 60_000);
+  installed.failStart(null);
+  installed.api.environmentInstalled();
+  await pollFor(installed, 1000);
+  assert.equal(installed.starts(), 4, "TeX installed");
 });
 
 test("after giving up, another document or another typesetter asks again", async () => {
@@ -504,10 +531,13 @@ test("an engine that dies opening the document is not started again and again", 
   h.setCrashOnPush(true);
   // it ran this document before: the first loss is restarted at once
   h.engineExit({ error: "tdom engine exited (code=null signal=SIGKILL)" });
+  await pollFor(h, 4 * 60_000);
+  assert.equal(h.starts() - startsBefore, 3, "three starts, then the stop");
+  assert.match(h.errors.at(-1), /could not start/);
+  // then one start every five minutes
   await pollFor(h, 10 * 60_000);
   const restarts = h.starts() - startsBefore;
-  assert.ok(restarts <= 3, `restarted ${restarts} times in ten minutes`);
-  assert.match(h.errors.at(-1), /could not start/);
+  assert.ok(restarts <= 5, `restarted ${restarts} times in fourteen minutes`);
   // a later document is offered to the engine again
   h.setCrashOnPush(false);
   h.switchFile("/project/other.tex", "\\documentclass{article}\\begin{document}B\\end{document}");

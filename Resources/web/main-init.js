@@ -1589,6 +1589,8 @@ export const initMain = () => {
                 handleOpenFileResult: (payload) => editorSession.handleOpenFileResult(payload),
                 handleSaveResult: (payload) => {
                     editorSession.handleSaveResult(payload);
+                    if (payload.ok)
+                        codeLivePreview === null || codeLivePreview === void 0 ? void 0 : codeLivePreview.sourceSaved(payload.path);
                 },
                 handleRenameResult: (payload) => editorSession.handleRenameResult(payload),
                 applyContentToOpenFile: (path, content, options) => editorSession.applyContentToOpenFile(path, content, options),

@@ -1683,6 +1683,7 @@ export const initMain = () => {
       handleOpenFileResult: (payload) => editorSession.handleOpenFileResult(payload),
       handleSaveResult: (payload) => {
         editorSession.handleSaveResult(payload);
+        if (payload.ok) codeLivePreview?.sourceSaved(payload.path);
       },
       handleRenameResult: (payload) => editorSession.handleRenameResult(payload),
       applyContentToOpenFile: (path, content, options) =>

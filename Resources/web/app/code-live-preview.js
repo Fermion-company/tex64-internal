@@ -213,15 +213,18 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     let runningPdf = null;
     let retryStartAfter = 0;
     // Starts that did not give this document a paper: a start main refused or
-    // that failed, and an engine that ended before it took the document. The
-    // third one in a row stops the starts (the reason stays in the problems
-    // list) until the document, the typesetter, the setting or the TeX
-    // installation changes: an engine that cannot run here would otherwise be
-    // started again and again in the background.
+    // that failed, and an engine that ended before it took the document. After
+    // the third in a row the starts slow to one every five minutes, silently
+    // (the reason stays in the problems list), so a cause that goes away is
+    // still found; the document, the typesetter, the setting, the TeX
+    // installation, a successful Build of the document or a saved source file
+    // try at once again. An engine that cannot run here is not started again
+    // and again in the background.
     let startFailures = 0;
     let startGaveUpFor = null;
     let engineHeldDocument = false;
     const START_ATTEMPTS = 3;
+    const START_RETRY_AFTER_STOP_MS = 5 * 60000;
     const forgetStartFailures = () => {
         startFailures = 0;
         if (startGaveUpFor !== null)
@@ -923,13 +926,24 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         var _a, _b, _c, _d;
         startFailures += 1;
         if (startFailures >= START_ATTEMPTS) {
-            retryStartAfter = Number.POSITIVE_INFINITY;
+            retryStartAfter = Date.now() + START_RETRY_AFTER_STOP_MS;
+            // (the slow retries say nothing new: the reason is on the list already)
+            if (startGaveUpFor !== null)
+                return;
             startGaveUpFor = (_d = (_c = (_b = (_a = currentSession()) === null || _a === void 0 ? void 0 : _a.sessionKey) !== null && _b !== void 0 ? _b : queuedSessionKey) !== null && _c !== void 0 ? _c : liveSessionKey) !== null && _d !== void 0 ? _d : "";
         }
         else {
             retryStartAfter = Date.now() + Math.min(60000, 2000 * 2 ** (startFailures - 1));
         }
         showLiveError(message);
+    };
+    // A Build of the document, or a saved source file: try again now.
+    const retryStoppedStart = () => {
+        if (startGaveUpFor === null)
+            return;
+        forgetStartFailures();
+        if (active && !engineStarted && !starting)
+            void start();
     };
     const start = async () => {
         if (!(bridge === null || bridge === void 0 ? void 0 : bridge.start) || starting || Date.now() < retryStartAfter || !currentSession())
@@ -1123,6 +1137,16 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     // Live or keeps the limit, and no engine is started just to ask.
     window.addEventListener("tex64:build-state", (event) => {
         var _a, _b, _c;
+        const succeeded = event.detail;
+        if ((succeeded === null || succeeded === void 0 ? void 0 : succeeded.state) === "success" && startGaveUpFor !== null && succeeded.targetFile) {
+            const root = getWorkspaceRoot();
+            const target = succeeded.targetFile.replace(/\\/g, "/");
+            const keys = root ? [`${root}\0${target}`, `${root}\0${root.replace(/\\/g, "/").replace(/\/$/, "")}/${target}`] : [];
+            if (!succeeded.workspaceRoot || succeeded.workspaceRoot === root) {
+                if (keys.includes(startGaveUpFor))
+                    retryStoppedStart();
+            }
+        }
         if (active && usingPdf()) {
             const detail = event.detail;
             if (!detail || (detail.workspaceRoot && detail.workspaceRoot !== getWorkspaceRoot()))
@@ -1343,5 +1367,11 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         void checkHealth();
         refresh();
     };
-    return { isActive: () => active, isLivePaper, refreshMode: refresh, refreshSource, environmentInstalled };
+    // A source file of the open project was saved (a preamble or root edit may
+    // have removed what stopped the engine).
+    const sourceSaved = (path) => {
+        if (PROJECT_SOURCE_RE.test(path))
+            retryStoppedStart();
+    };
+    return { isActive: () => active, isLivePaper, refreshMode: refresh, refreshSource, environmentInstalled, sourceSaved };
 };
