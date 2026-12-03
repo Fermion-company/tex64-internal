@@ -1164,6 +1164,11 @@ export const initMain = () => {
     getRootFilePath,
     getLastBuildMainFile: () => lastBuildMainFile,
     getWorkspaceRootKey,
+    getBuildTargetChoices: (path, remembered) => {
+      const bridge = (window as unknown as { tex64WordCount?: { buildTargetChoices?: (path: string | null, remembered: string | null) =>
+        Promise<{ ok: boolean; workspaceRoot?: string | null; current?: string | null; candidates?: string[] }> } }).tex64WordCount;
+      return bridge?.buildTargetChoices ? bridge.buildTargetChoices(path, remembered) : Promise.resolve(null);
+    },
     getStoredCursorPosition: (path) => editorSession.getStoredCursorPosition(path),
     cacheCurrentBuffer: editorSession.cacheCurrentBuffer,
     captureFormatTarget: editorSession.captureFormatTarget,

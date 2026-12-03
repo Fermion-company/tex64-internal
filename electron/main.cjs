@@ -1279,6 +1279,22 @@ ipcMain.handle("tex64:documentFor", async (event, request = {}) => {
   } catch (error) { return { ok: false, code: error.code || "DOCUMENT_FOR_ERROR", error: error.message }; }
 });
 
+// Build's target menu (tex64-internal #146): the documents Build can typeset
+// for the file it would build from, and the one it would typeset now.
+ipcMain.handle("tex64:build:targetChoices", async (event, request = {}) => {
+  if (event.sender !== state.mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, code: "INVALID_OWNER" };
+  const rootPath = workspace.getRootPath();
+  if (!rootPath) return { ok: true, workspaceRoot: null, current: null, candidates: [], ambiguous: false };
+  try {
+    const file = typeof request.path === "string" && /\.tex$/i.test(request.path) ? request.path : null;
+    const remembered = typeof request.remembered === "string" && request.remembered ? request.remembered : null;
+    const { buildTargetChoices } = require("./services/tex-build-target.cjs");
+    const choices = await buildTargetChoices(workspace, file, { remembered });
+    if (workspace.getRootPath() !== rootPath) return { ok: false, code: "STALE_WORKSPACE" };
+    return { ok: true, workspaceRoot: rootPath, ...choices };
+  } catch (error) { return { ok: false, code: error.code || "TARGET_CHOICES_ERROR", error: error.message }; }
+});
+
 const { registerZoteroHandlers } = require("./handlers/zotero.cjs");
 registerZoteroHandlers({
   ipcMain, workspace, state, safeStorage, ensureUserSettings,

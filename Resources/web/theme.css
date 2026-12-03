@@ -1109,6 +1109,7 @@ html[lang="ja"] .launcher-action {
 :root[data-app-mode="ai"] #format-button,
 :root[data-app-mode="ai"] #synctex-button,
 :root[data-app-mode="ai"] #build-button,
+:root[data-app-mode="ai"] #build-target-button,
 :root[data-app-mode="ai"] #build-issue-count,
 :root[data-app-mode="ai"] #pro-canvas-open {
   display: none !important;
@@ -4791,6 +4792,68 @@ input.settings-select {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
+/* Build's target menu (#146): beside Build in one frame, shown only when
+   Build has more than one document to choose from. */
+#build-button.has-target-menu {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+#build-target-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 28px;
+  /* Against Build: the toolbar's 6px gap taken back, one border shared. */
+  margin: 0 0 0 -7px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  cursor: pointer;
+  z-index: 4;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+#build-target-button[hidden] {
+  display: none;
+}
+
+#build-target-button svg {
+  width: 12px;
+  height: 12px;
+}
+
+#build-target-button:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+#build-target-button:active {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+#build-target-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+#build-target-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#build-target-button:disabled:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
 #synctex-button:disabled {
   color: var(--muted);
   opacity: 0.45;
@@ -5732,6 +5795,31 @@ input.modal-input {
 .context-menu-shortcut {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* One of a choice (Build's target menu): the model menu's check and tint. */
+.context-menu-item[role="menuitemradio"] {
+  justify-content: flex-start;
+}
+
+.context-menu-check {
+  flex-shrink: 0;
+  color: rgba(38, 144, 138, 0.95);
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.context-menu-item.is-selected {
+  background: rgba(38, 144, 138, 0.1);
+}
+
+.context-menu-item.is-selected .context-menu-check {
+  opacity: 1;
+}
+
+.context-menu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .context-menu-separator {
@@ -8514,6 +8602,7 @@ button.issue-main:hover .issue-summary { color: var(--accent-strong); }
 @media (max-width: 900px) {
   .top-actions { gap: 4px; padding: 0 8px; }
   #save-button > span { display: none; }
+  #build-target-button { margin-left: -5px; }
 }
 
 @media (max-width: 720px) {

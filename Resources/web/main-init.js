@@ -1073,6 +1073,10 @@ export const initMain = () => {
             getRootFilePath,
             getLastBuildMainFile: () => lastBuildMainFile,
             getWorkspaceRootKey,
+            getBuildTargetChoices: (path, remembered) => {
+                const bridge = window.tex64WordCount;
+                return (bridge === null || bridge === void 0 ? void 0 : bridge.buildTargetChoices) ? bridge.buildTargetChoices(path, remembered) : Promise.resolve(null);
+            },
             getStoredCursorPosition: (path) => editorSession.getStoredCursorPosition(path),
             cacheCurrentBuffer: editorSession.cacheCurrentBuffer,
             captureFormatTarget: editorSession.captureFormatTarget,

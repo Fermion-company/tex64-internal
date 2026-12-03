@@ -430,6 +430,7 @@ contextBridge.exposeInMainWorld("tex64Snippets", {
 contextBridge.exposeInMainWorld("tex64WordCount", {
   count: (request = {}) => ipcRenderer.invoke("tex64:wordCount", request),
   documentFor: (path) => ipcRenderer.invoke("tex64:documentFor", { path }),
+  buildTargetChoices: (path, remembered) => ipcRenderer.invoke("tex64:build:targetChoices", { path, remembered }),
 });
 
 contextBridge.exposeInMainWorld("tex64Zotero", {

@@ -8,11 +8,20 @@ export type ContextMenuItem =
       shortcut?: string;
       danger?: boolean;
       enabled?: boolean;
+      /** One of a choice: the chosen one is marked (the model menu's check). */
+      checked?: boolean;
       action: () => void;
     };
 
+export type ContextMenuOpenOptions = {
+  /** Opened from the keyboard: focus goes to the checked item, else the first. */
+  focus?: boolean;
+  /** Where focus returns when the menu closes. */
+  returnFocus?: HTMLElement | null;
+};
+
 export type ContextMenuApi = {
-  open: (x: number, y: number, items: ContextMenuItem[]) => void;
+  open: (x: number, y: number, items: ContextMenuItem[], options?: ContextMenuOpenOptions) => void;
   close: () => void;
   isOpen: () => boolean;
 };
@@ -20,24 +29,35 @@ export type ContextMenuApi = {
 export const initContextMenu = (context: AppContext): ContextMenuApi => {
   const { contextMenu, contextMenuPanel } = context.dom;
   let menuOpen = false;
+  let returnFocus: HTMLElement | null = null;
 
   const close = () => {
     if (!contextMenu || !contextMenuPanel) {
       menuOpen = false;
       return;
     }
+    const wasOpen = menuOpen;
     menuOpen = false;
     contextMenu.classList.remove("is-open");
     contextMenu.setAttribute("aria-hidden", "true");
+    const focusInMenu = contextMenuPanel.contains(document.activeElement);
     contextMenuPanel.innerHTML = "";
+    const opener = returnFocus;
+    returnFocus = null;
+    if (wasOpen && focusInMenu && opener?.isConnected) opener.focus();
   };
 
-  const open = (x: number, y: number, items: ContextMenuItem[]) => {
+  const focusableItems = () => contextMenuPanel
+    ? [...contextMenuPanel.querySelectorAll<HTMLButtonElement>(".context-menu-item:not(:disabled)")] : [];
+
+  const open = (x: number, y: number, entries: ContextMenuItem[], options: ContextMenuOpenOptions = {}) => {
     if (!contextMenu || !contextMenuPanel) {
       return;
     }
+    returnFocus = options.returnFocus ?? null;
     contextMenuPanel.innerHTML = "";
-    items.forEach((item) => {
+    contextMenuPanel.setAttribute("role", "menu");
+    entries.forEach((item) => {
       if (item.type === "separator") {
         const separator = document.createElement("div");
         separator.className = "context-menu-separator";
@@ -47,7 +67,21 @@ export const initContextMenu = (context: AppContext): ContextMenuApi => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "context-menu-item";
-      button.textContent = item.label;
+      if (item.checked === undefined) {
+        button.setAttribute("role", "menuitem");
+        button.textContent = item.label;
+      } else {
+        button.setAttribute("role", "menuitemradio");
+        button.setAttribute("aria-checked", String(item.checked));
+        button.classList.toggle("is-selected", item.checked);
+        button.insertAdjacentHTML("beforeend",
+          '<svg class="context-menu-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>');
+        const label = document.createElement("span");
+        label.className = "context-menu-label";
+        label.setAttribute("data-no-i18n", "");
+        label.textContent = item.label;
+        button.appendChild(label);
+      }
       if (item.shortcut) {
         const shortcut = document.createElement("span");
         shortcut.className = "context-menu-shortcut";
@@ -90,11 +124,27 @@ export const initContextMenu = (context: AppContext): ContextMenuApi => {
       contextMenuPanel.style.left = `${left}px`;
       contextMenuPanel.style.top = `${top}px`;
     });
+    if (options.focus) {
+      const enabled = focusableItems();
+      (enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0])?.focus();
+    }
   };
 
   if (contextMenuPanel instanceof HTMLElement) {
     contextMenuPanel.addEventListener("click", (event) => {
       event.stopPropagation();
+    });
+    // ↑↓ move between the items (Home and End to the ends); Enter or Space
+    // presses the focused one, as any button.
+    contextMenuPanel.addEventListener("keydown", (event) => {
+      if (!menuOpen || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const list = focusableItems();
+      if (!list.length) return;
+      event.preventDefault();
+      const at = list.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? list.length - 1
+        : event.key === "ArrowDown" ? (at + 1) % list.length : (at <= 0 ? list.length - 1 : at - 1);
+      list[next].focus();
     });
     contextMenuPanel.addEventListener("contextmenu", (event) => {
       event.preventDefault();

@@ -53,6 +53,7 @@ type WorkspaceControllerDeps = {
   };
   buildOps: {
     updateSynctexButtonState: () => void;
+    refreshBuildTargets?: () => void;
   };
   settingsUi: {
     refreshCompileEngine: () => void;
@@ -369,6 +370,8 @@ export const initWorkspaceController = (
     deps.envRegistry.reload(false);
     deps.rootSelectorUi.render();
     deps.buildOps.updateSynctexButtonState();
+    // (the files Build can choose from may have changed)
+    deps.buildOps.refreshBuildTargets?.();
     deps.editorSession.requestInitialOpen();
   };
 

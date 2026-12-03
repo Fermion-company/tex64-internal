@@ -185,7 +185,7 @@ export const initWorkspaceController = (context, deps) => {
         mergeIssues();
     };
     const handleWorkspaceUpdate = (payload) => {
-        var _a, _b, _c, _d;
+        var _a, _b, _c, _d, _e, _f;
         const previousRoot = workspaceRootKey;
         workspaceFiles = payload.files;
         workspaceFolders = Array.isArray(payload.folders) ? payload.folders : [];
@@ -238,6 +238,8 @@ export const initWorkspaceController = (context, deps) => {
         deps.envRegistry.reload(false);
         deps.rootSelectorUi.render();
         deps.buildOps.updateSynctexButtonState();
+        // (the files Build can choose from may have changed)
+        (_f = (_e = deps.buildOps).refreshBuildTargets) === null || _f === void 0 ? void 0 : _f.call(_e);
         deps.editorSession.requestInitialOpen();
     };
     const handleIndexUpdate = (payload) => {
