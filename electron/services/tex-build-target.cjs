@@ -533,7 +533,46 @@ const resolveIncludingDocuments = (workspace, requestedPath) =>
 const resolveIncludesOf = (workspace, rootFile, fromFile) =>
   resolveBuildTarget(workspace, rootFile, { includesOf: fromFile });
 
+/**
+ * What a Build target control would offer for the file in front
+ * (tex64-internal #146; no control shows it yet, the owner picks the design):
+ *  - `current`: the document Build would typeset now: the resolver's answer,
+ *    or, where Build would ask, the pick remembered for this file while it is
+ *    still among the documents asked about; else null (`ambiguous`).
+ *  - `candidates`: the documents to choose from, in this order: the one Build
+ *    would typeset, those that read the file (the resolver's choice, then
+ *    every document that includes it), the document last built, the folder's
+ *    main TeX. Each once, and only complete documents: a chapter is never
+ *    offered on its own (built alone it only fails, #145).
+ * `remembered`: the renderer's pick for this file (build-ops-ui chosenTargets).
+ */
+const buildTargetChoices = async (workspace, activePath, { remembered = null, recordedReads = loadRecordedReads } = {}) => {
+  const tex = typeof activePath === "string" && /\.tex$/i.test(activePath);
+  let current = null;
+  let asked = [];
+  try {
+    current = await resolveBuildTarget(workspace, activePath || null, { recordedReads });
+  } catch (error) {
+    if (error?.code !== BUILD_TARGET_CHOICE) throw error;
+    asked = Array.isArray(error.candidates) ? error.candidates : [];
+  }
+  const including = tex ? await resolveIncludingDocuments(workspace, activePath).catch(() => []) : [];
+  const lastBuilt = (workspace.getRecentBuildTargets?.() ?? [])[0] ?? null;
+  const root = (await Promise.resolve().then(() => workspace.rootInfo?.()).catch(() => null))?.path ?? null;
+  const documents = [];
+  for (const file of [current, ...asked, ...including, lastBuilt, root]) {
+    if (typeof file !== "string" || !file || documents.includes(file)) continue;
+    let content = null;
+    try { content = await workspace.readFile(file); } catch { content = null; }
+    if (content !== null && documentClassOf(texStructure(content))) documents.push(file);
+  }
+  // (as Build does: the pick answers only a question Build would ask)
+  if (current === null && remembered && asked.includes(remembered) && documents.includes(remembered)) current = remembered;
+  if (current !== null && !documents.includes(current)) current = null;
+  return { current, candidates: documents, ambiguous: current === null };
+};
+
 module.exports = {
   BUILD_TARGET_CHOICE, resolveBuildTarget, resolveIncludingDocuments, resolveIncludesOf, stripTexComments, activeTexSource,
-  isStandaloneDocument, parseTexIncludes, includeCandidates, findTexIncludeBase,
+  isStandaloneDocument, parseTexIncludes, includeCandidates, findTexIncludeBase, buildTargetChoices,
 };
