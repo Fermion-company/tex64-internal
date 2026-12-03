@@ -4,7 +4,7 @@ import { countMarkedLines, renderBuildLog, segmentBuildLog } from "./build-log-v
 import { hideEditorNotice, showEditorNotice } from "./editor-notice.js";
 import { collabSession } from "./collab/session.js";
 import { explainedHeading } from "./explain.js";
-import { autoJumpAfterBuild, jumpButtonEnabled, needsBuildAction, recheckAllowed, recheckText } from "./jump-build-rules.js";
+import { autoJumpAfterBuild, jumpButtonEnabled, needsBuildAction, parkedJumpStillWanted, recheckAllowed, recheckText } from "./jump-build-rules.js";
 export const resolveBuildProgressPhase = (message, cancelRequested = false) => {
     if (cancelRequested || /cancel/i.test(message !== null && message !== void 0 ? message : ""))
         return "cancelling";
@@ -533,7 +533,8 @@ export const initBuildOpsUi = (context, deps) => {
         }
         currentBuildState = state;
         // (a Jump that started this Build jumps on its PDF: the automatic one stays out)
-        const jumpFollowsBuild = state === "success" && (pendingJumpAfterBuild === null || pendingJumpAfterBuild === void 0 ? void 0 : pendingJumpAfterBuild.started) === true;
+        // (a Jump parked for another document's turn does not follow this one)
+        const jumpFollowsBuild = state === "success" && (pendingJumpAfterBuild === null || pendingJumpAfterBuild === void 0 ? void 0 : pendingJumpAfterBuild.started) === true && !pendingJumpAfterBuild.queued;
         if (state === "building" && pendingJumpAfterBuild)
             pendingJumpAfterBuild.started = true;
         else if (state === "success" || state === "failed" || state === "idle")
@@ -668,7 +669,12 @@ export const initBuildOpsUi = (context, deps) => {
         // cannot keep building it.
         const another = pending.queued || (state === "success" && built && pending.target && built !== pending.target);
         if (another) {
-            if (state !== "idle" && !pending.requeued) {
+            // Only while the reader is still where the Jump was made: the file in
+            // front, its tab open. Otherwise it is dropped without a word (#133).
+            if (state !== "idle" && !pending.requeued && parkedJumpStillWanted({
+                jumpPath: pending.path, activePath: deps.getActiveFilePath(),
+                openTabs: deps.getEditorGroups().flatMap((group) => group.openTabs),
+            })) {
                 window.setTimeout(() => requestSynctexForward(pending.path, { fallbackToTop: true, source: "manual", requeued: true }), 0);
             }
             return;
@@ -1138,6 +1144,10 @@ export const initBuildOpsUi = (context, deps) => {
                 showSynctexNotice(synctexErrorNotice("SyncTeX data was not found.").message, "error");
             }
             else if (action === "follow" || action === "queue") {
+                // A Jump parked for after another document's Build moved no paper of
+                // that Build: its own Jump after it is not held back.
+                if (action === "queue")
+                    manualJumpDuringBuild = false;
                 // A Build is running already: this file's document (it had no PDF
                 // yet), and the Jump follows it, from the PDF it makes; or another
                 // document's, and the Jump builds its own once that one ends.

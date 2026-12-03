@@ -51,3 +51,59 @@ test("a name the source spells in another case is part of the PDF where names ig
   assert.equal(quick.ok, true, quick.error);
   assert.equal(quick.results[0].page, 1);
 });
+
+// A synctex file naming `recorded` (as TeX was asked for it) in `dir`.
+const synctexNaming = (dir, recorded) => {
+  fs.writeFileSync(path.join(dir, "main.tex"), "\\input{x}\n");
+  fs.writeFileSync(path.join(dir, "main.pdf"), "%PDF-1.5\n");
+  fs.writeFileSync(path.join(dir, "main.synctex"), [
+    "SyncTeX Version:1", `Input:1:${path.join(dir, "main.tex")}`, `Input:2:${recorded}`, "Output:pdf",
+    "Magnification:1000", "Unit:1", "X Offset:0", "Y Offset:0", "Content:",
+    "{1", "[1,1:4000000,50000000:26000000,46000000,0", ...row(2, 2, 9000000, 12), "]", "}1",
+    "Postamble:", "Count:0", "",
+  ].join("\n"));
+  return path.join(dir, "main.pdf");
+};
+const quick = (sourcePath, pdfPath) => new SynctexService({}).forwardLinesQuick({ sourcePath, pdfPath, lines: [2], firstSubstantialPage: true });
+
+test("another file of the same name elsewhere is not this one", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tex64-fwd-names-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, "ch"));
+  fs.mkdirSync(path.join(dir, "other"));
+  fs.writeFileSync(path.join(dir, "ch", "a.tex"), "first\nsecond\n");
+  fs.writeFileSync(path.join(dir, "other", "a.tex"), "another file\nsecond\n");
+  const pdf = synctexNaming(dir, path.join(dir, "other", "a.tex"));
+  assert.equal(quick(path.join(dir, "ch", "a.tex"), pdf).error, "The file is not part of this PDF.");
+  // a file TeX read that is gone (the project moved) is still found by its name
+  const moved = synctexNaming(dir, "/somewhere/old/ch/a.tex");
+  assert.equal(quick(path.join(dir, "ch", "a.tex"), moved).ok, true);
+});
+
+test("on a volume that tells case apart, chapter.tex and Chapter.tex are two files (#133 audit)", {
+  skip: process.platform !== "darwin",
+}, (t) => {
+  const { execFileSync } = require("node:child_process");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "tex64-case-volume-"));
+  const mount = path.join(base, "mnt");
+  try {
+    execFileSync("/usr/bin/hdiutil", ["create", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "tex64cs", "-type", "SPARSE", path.join(base, "cs")], { stdio: "ignore" });
+    execFileSync("/usr/bin/hdiutil", ["attach", "-nobrowse", "-mountpoint", mount, path.join(base, "cs.sparseimage")], { stdio: "ignore" });
+  } catch {
+    fs.rmSync(base, { recursive: true, force: true });
+    t.skip("no case-sensitive volume could be made here");
+    return;
+  }
+  t.after(() => {
+    try { execFileSync("/usr/bin/hdiutil", ["detach", mount], { stdio: "ignore" }); } catch {}
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(mount, "chapter.tex"), "first\nsecond\n");
+  fs.writeFileSync(path.join(mount, "Chapter.tex"), "another\nfile\n");
+  const pdf = synctexNaming(mount, path.join(mount, "Chapter.tex"));
+  assert.equal(quick(path.join(mount, "chapter.tex"), pdf).error, "The file is not part of this PDF.");
+  assert.equal(quick(path.join(mount, "Chapter.tex"), pdf).ok, true);
+  // a name no file answers to is not folded there either
+  fs.rmSync(path.join(mount, "Chapter.tex"));
+  assert.equal(quick(path.join(mount, "chapter.tex"), pdf).error, "The file is not part of this PDF.");
+});

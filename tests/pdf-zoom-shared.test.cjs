@@ -1,36 +1,30 @@
 "use strict";
-// tex64-internal #133: the static PDF viewer and the Live paper zoom within
-// the same widths, so switching between them at 40% or 300% keeps the width.
+// tex64-internal #133 (audit): the static PDF viewer keeps its own zoom range
+// (40–300% of the page's size) while Live runs; narrowing it to the Live
+// frame's range turned 300% into about 227% in a narrow pane. Moving between
+// the two papers keeps the paper's width and clamps only there.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
+const ts = require("typescript");
 
-const load = () => import(pathToFileURL(path.join(__dirname, "../Resources/web/pdf-zoom-math.mjs")).href);
+const viewer = fs.readFileSync(path.join(__dirname, "../Resources/web/pdf-viewer.js"), "utf8");
 
-test("with Live, both papers keep to the widths both can show", async () => {
-  const { sharedZoomRange, LIVE_ZOOM_RANGE } = await load();
-  assert.deepEqual(LIVE_ZOOM_RANGE, [0.4, 3]);
-  // a wide window: the fit width is twice the page's own size; Live's 40% of
-  // it is 80% here, and this viewer's 300% is Live's 150%
-  const [min, max] = sharedZoomRange(0.4, 3, 1600, 800);
-  assert.ok(Math.abs(min - 0.8) < 1e-9);
-  assert.equal(max, 3);
-  // a narrow one: Live's 300% of a half-size fit is 150% here
-  const [narrowMin, narrowMax] = sharedZoomRange(0.4, 3, 400, 800);
-  assert.equal(narrowMin, 0.4);
-  assert.ok(Math.abs(narrowMax - 1.5) < 1e-9);
-  // any width inside reads the same on both: Live zoom = width / fit
-  for (const scale of [min, max, narrowMin, narrowMax]) {
-    const fit = scale === narrowMin || scale === narrowMax ? 400 / 800 : 1600 / 800;
-    const liveZoom = scale / fit;
-    assert.ok(liveZoom >= 0.4 - 1e-9 && liveZoom <= 3 + 1e-9);
-  }
+test("the static viewer zooms within its own range, Live or not", () => {
+  assert.match(viewer, /const MIN_SCALE = 0\.4;\s+const MAX_SCALE = 3;/);
+  assert.match(viewer, /const clampScale = \(value\) => clampZoomScale\(value, MIN_SCALE, MAX_SCALE\);/);
+  assert.match(viewer, /calculateZoomChange\(base, scaleFactor, MIN_SCALE, MAX_SCALE\)/);
+  assert.doesNotMatch(viewer, /sharedZoomRange|zoomRange\(\)/);
 });
 
-test("without a readable fit width the viewer's own limits stand", async () => {
-  const { sharedZoomRange } = await load();
-  assert.deepEqual(sharedZoomRange(0.4, 3, undefined, 800), [0.4, 3]);
-  assert.deepEqual(sharedZoomRange(0.4, 3, 800, null), [0.4, 3]);
-  assert.deepEqual(sharedZoomRange(0.4, 3, 100000, 1), [0.4, 3], "no overlap");
+test("the Live paper's width becomes the same width on the static paper", () => {
+  const exported = {};
+  new Function("exports", ts.transpileModule(fs.readFileSync(path.join(__dirname, "../web-src/app/pdf-live-handoff.ts"), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 } }).outputText)(exported);
+  const { coverScaleFor } = exported;
+  // a narrow pane: Live at 1800px on a page 600px wide at 100% is 300% here
+  assert.equal(coverScaleFor(1800, 600), 3);
+  assert.equal(coverScaleFor(240, 600), 0.4);
+  assert.equal(coverScaleFor(0, 600), null);
 });

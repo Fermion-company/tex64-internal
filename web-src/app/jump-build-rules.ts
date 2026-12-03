@@ -48,6 +48,16 @@ export const needsBuildAction = ({ afterBuild, building, targetFile, runningTarg
 };
 
 /**
+ * A Jump parked until another document's Build ends is made only while the
+ * reader is still where it was asked for: that file in front, its tab open.
+ */
+export const parkedJumpStillWanted = ({ jumpPath, activePath, openTabs }: {
+  jumpPath: string;
+  activePath: string | null | undefined;
+  openTabs: string[];
+}) => activePath === jumpPath && openTabs.includes(jumpPath);
+
+/**
  * The viewer asks again, once the PDF a Build made is on screen, for the line
  * of a Jump made while that Build ran. Not while another Build is on its way
  * (that PDF is about to go), and not after the automatic Jump that followed

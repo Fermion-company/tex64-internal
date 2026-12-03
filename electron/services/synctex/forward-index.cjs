@@ -24,21 +24,40 @@ const RANK_SPACING = 2;
 const RANK_BOX = 3;
 const PAGE_SHIPOUT_LINE = /^\s*\\(?:newpage|clearpage|cleardoublepage|pagebreak(?:\[\d\])?|end\s*\{document\})\s*(?:%.*)?$/;
 
-// The file's own spelling on disk. On macOS and Windows a name is found
-// whatever its case and Unicode form: \input{Chapter} reads chapter.tex, and
-// a name typed in NFC opens the NFD one Finder wrote. SyncTeX records the
-// name as TeX was asked for it; the editor has the file's own.
+const { canonicalPath } = require("../file-identity.cjs");
+
+// SyncTeX records a name as TeX was asked for it (\input{Chapter}); the
+// editor has the file's own (chapter.tex, or the NFD form Finder wrote). Two
+// names are one file when they reach one file: the same directory entry
+// (canonicalPath, file-identity.cjs) and the same device and inode
+// (tex64-internal #133). On a volume that tells case apart they are two files.
 const realPathOrNull = (value) => {
   try {
-    return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(value) : fs.realpathSync(value);
+    return canonicalPath(value);
   } catch (_error) {
     return null;
   }
 };
-const FOLDS_CASE = process.platform === "darwin" || process.platform === "win32";
-const foldName = (value) => {
-  const name = String(value).normalize("NFC");
-  return FOLDS_CASE ? name.toLowerCase() : name;
+const statOrNull = (value) => {
+  try {
+    return fs.statSync(value);
+  } catch (_error) {
+    return null;
+  }
+};
+const sameFile = (left, right) => Boolean(left && right && left.dev === right.dev && left.ino === right.ino);
+// Whether the volume holding `file` finds a name whatever its case: probed on
+// the file itself (another case of its name reaches the same inode).
+const caseInsensitiveVolumes = new Map();
+const volumeIgnoresCase = (file, stat) => {
+  const key = `${stat.dev}`;
+  if (caseInsensitiveVolumes.has(key)) return caseInsensitiveVolumes.get(key);
+  const name = path.basename(file);
+  const swapped = name === name.toUpperCase() ? name.toLowerCase() : name.toUpperCase();
+  if (swapped === name) return false;
+  const result = sameFile(statOrNull(path.join(path.dirname(file), swapped)), stat);
+  caseInsensitiveVolumes.set(key, result);
+  return result;
 };
 
 const readSynctexText = (synctexPath) => {
@@ -689,6 +708,11 @@ module.exports = (SynctexService) => {
   SynctexService.prototype.findForwardTags = function (index, sourcePath) {
     const sourceReal = realPathOrNull(sourcePath) || path.normalize(sourcePath);
     const sourceNormalized = path.normalize(sourcePath);
+    const sourceStat = statOrNull(sourcePath);
+    // Name folding stands in for identity only for a name no file answers
+    // to now, and only where the volume itself ignores case.
+    const folds = Boolean(sourceStat) && volumeIgnoresCase(sourceNormalized, sourceStat);
+    const fold = (value) => (folds ? String(value).normalize("NFC").toLowerCase() : String(value));
     const exact = [];
     const byName = new Map();
     for (const [tag, inputPath] of index.inputs) {
@@ -696,20 +720,24 @@ module.exports = (SynctexService) => {
         exact.push(tag);
         continue;
       }
-      const inputReal = realPathOrNull(inputPath);
-      if (inputReal && inputReal === sourceReal) {
-        exact.push(tag);
+      const inputStat = statOrNull(inputPath);
+      if (inputStat) {
+        // a file that exists is this one only if it is the same file
+        if (sameFile(inputStat, sourceStat)) exact.push(tag);
+        else if (!sourceStat && path.basename(inputPath) === path.basename(sourcePath)) {
+          byName.set(inputPath, [...(byName.get(inputPath) ?? []), tag]);
+        }
         continue;
       }
-      if (foldName(path.basename(inputPath)) === foldName(path.basename(sourcePath))) {
+      if (fold(path.basename(inputPath)) === fold(path.basename(sourcePath))) {
         const tags = byName.get(inputPath) ?? [];
         tags.push(tag);
         byName.set(inputPath, tags);
       }
     }
     if (exact.length) return exact;
-    const folded = new Map([...byName.keys()].map((inputPath) => [foldName(inputPath), inputPath]));
-    const matchingPath = matchSourcePathBySuffix(foldName(sourceNormalized), folded.keys());
+    const folded = new Map([...byName.keys()].map((inputPath) => [fold(inputPath), inputPath]));
+    const matchingPath = matchSourcePathBySuffix(fold(sourceNormalized), folded.keys());
     return byName.get(folded.get(matchingPath)) ?? [];
   };
 
