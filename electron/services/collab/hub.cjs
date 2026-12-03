@@ -43,6 +43,8 @@ const formatBytes = (bytes) => {
 };
 const UPDATE_LOG_MAX_BYTES = 200 * 1024 * 1024;
 const JOIN_TIMEOUT_MS = 90000;
+// A version waiting for the shared files to reach the disk asks again this often.
+const RECORD_RETRY_MS = 5000;
 const COLORS = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d", "#ea580c", "#4f46e5"];
 
 const text = (locale, en, ja) => (locale === "ja" ? ja : en);
@@ -570,10 +572,20 @@ class CollabHub extends EventEmitter {
       session.transport?.broadcast(transport.encodeControl({ type: "end" }));
     }
     const names = this.participantNames(session);
+    // (every shared edit is on disk now: the versions that waited for that first)
+    const waiting = session.pendingRecords?.splice(0) ?? [];
     this.teardown(session);
     this.pushState();
     this.deps.sendCollab({ type: "collab:comments", sessionId: session.id });
-    void this.deps.recordVersion?.(this.recordLabel(role === "host" ? "end" : "leave", names)).catch(() => {});
+    void (async () => {
+      for (const label of [...waiting, this.recordLabel(role === "host" ? "end" : "leave", names)]) {
+        try {
+          await this.deps.recordVersion?.(label);
+        } catch {
+          // (as above: a busy lease skips it)
+        }
+      }
+    })().catch(() => {});
     return { ok: true };
   }
 
@@ -586,6 +598,8 @@ class CollabHub extends EventEmitter {
     this.session = null;
     clearInterval(session.scanTimer);
     clearTimeout(session.commentsTimer);
+    clearTimeout(session.recordTimer);
+    session.recordTimer = null;
     session.diskSync.stop();
     try {
       session.transport?.close();
@@ -645,14 +659,44 @@ class CollabHub extends EventEmitter {
     return text(this.deps.locale(), `Collaboration ${en}: ${list}`, `共同編集 ${ja}: ${list}`);
   }
 
-  async autoRecord(session, reason) {
-    if (this.session !== session || !this.deps.recordVersion) return;
+  // A History version at a start, a join or a leave. It records the files on
+  // disk, so it waits until every shared edit has reached them: while a write
+  // fails (a folder that refuses it, an outside version that cannot be kept),
+  // the disk is behind the session and its version would leave those edits
+  // out (tex64-internal #136). The label is taken at the event; the version
+  // is recorded once a flush succeeds, asked again while the session lasts,
+  // and in order before the session's own last version when it ends.
+  autoRecord(session, reason) {
+    if (this.session !== session || !this.deps.recordVersion) return Promise.resolve();
+    (session.pendingRecords ??= []).push(this.recordLabel(reason, this.participantNames(session)));
+    return this.recordPending(session);
+  }
+
+  async recordPending(session) {
+    if (this.session !== session || session.recording) return;
+    session.recording = true;
     try {
-      await session.diskSync.flush();
-      if (this.session !== session) return;
-      await this.deps.recordVersion(this.recordLabel(reason, this.participantNames(session)));
-    } catch {
-      // The lease was not free (Axiom, a build, another operation): skip silently.
+      while (this.session === session && session.pendingRecords?.length) {
+        if (!await session.diskSync.flush()) {
+          if (this.session === session && !session.recordTimer) {
+            session.recordTimer = setTimeout(() => {
+              session.recordTimer = null;
+              void this.recordPending(session);
+            }, this.deps.recordRetryMs ?? RECORD_RETRY_MS);
+            session.recordTimer.unref?.();
+          }
+          return;
+        }
+        if (this.session !== session) return;
+        const label = session.pendingRecords.shift();
+        try {
+          await this.deps.recordVersion(label);
+        } catch {
+          // The lease was not free (Axiom, a build, another operation): skip silently.
+        }
+      }
+    } finally {
+      session.recording = false;
     }
   }
 
