@@ -69,29 +69,54 @@ test("viewer accepts structured boot errors only from its current PDF session an
   assert.equal(errors.at(-1), null);
 });
 
-test("a failed Build's errors go once another document is edited, and stay while its own is (#145)", () => {
+test("a chapter built on its own by mistake: its errors go when the document that reads it is edited, and come back when it is in front (#145)", () => {
   const p = proxy();
   const error = { severity: "error", message: "chapters/ch1.tex:1: LaTeX Error: Missing \\begin{document}." };
-  // a chapter built on its own by mistake
+  const messages = () => p.updates.at(-1).issues.map(({ message }) => message);
   p.updateIssuesProxy(0, "Building...", "info", []);
   p.noteFailedBuild("chapters/ch1.tex");
   p.updateIssuesProxy(1, error.message, "error", [error]);
   p.setLiveRuntimeError("preview-startup", "Close the formula with $.");
-  p.documentEdited("chapters/ch1.tex");
-  assert.deepEqual(p.updates.at(-1).issues.map(({ message }) => message), [error.message, "Close the formula with $."]);
-  p.documentEdited(undefined); // ownership not known yet
-  assert.equal(p.updates.at(-1).issues.length, 2);
-  // editing the document that reads it
-  p.documentEdited("main.tex");
-  assert.deepEqual(p.updates.at(-1).issues.map(({ message }) => message), ["Close the formula with $."], "Live's own reason stays");
-  assert.equal(p.updates.at(-1).status, "info");
-  // a failed Build of the document being edited keeps its errors
-  p.noteFailedBuild("main.tex");
+  // before main says who reads the chapter: nothing is taken down
+  p.documentEdited("main.tex", "main.tex");
+  assert.deepEqual(messages(), [error.message, "Close the formula with $."]);
+  p.setFailedBuildReaders("chapters/ch1.tex", ["main.tex"]);
+  p.documentEdited("chapters/ch1.tex", "main.tex"); // the chapter itself
+  assert.equal(messages()[0], error.message);
+  p.documentEdited("main.tex", "main.tex");
+  assert.deepEqual(messages(), ["Close the formula with $."], "Live's own reason stays");
+  // the chapter in front again: its own failed Build's errors
+  p.documentShown("chapters/ch1.tex", "main.tex");
+  assert.equal(messages()[0], error.message);
+  // a Build of the document that reads it succeeded: that failure is over
+  p.updateIssuesProxy(0, "Built", "success", []);
+  p.noteBuilt("main.tex");
+  p.documentShown("chapters/ch1.tex", "main.tex");
+  assert.deepEqual(messages(), ["Close the formula with $."]);
+});
+
+test("an independent document's failed Build stays until its next Build, and comes back when it is in front (#145 audit)", () => {
+  const p = proxy();
+  const error = { severity: "error", message: "hw1.tex:3: Undefined control sequence." };
+  const messages = () => p.updates.at(-1).issues.map(({ message }) => message);
+  p.noteFailedBuild("hw1.tex");
   p.updateIssuesProxy(1, error.message, "error", [error]);
-  p.documentEdited("main.tex");
-  assert.equal(p.updates.at(-1).issues[0].message, error.message);
+  p.setFailedBuildReaders("hw1.tex", []);
+  p.documentEdited("hw2.tex", "hw2.tex");
+  assert.deepEqual(messages(), [error.message], "typing in hw2 leaves hw1's error");
+  // hw2 is built: its result is shown; hw1 in front again shows hw1's error
+  p.updateIssuesProxy(0, "Built", "success", []);
+  p.noteBuilt("hw2.tex");
+  p.documentShown("hw2.tex", "hw2.tex");
+  assert.deepEqual(messages(), []);
+  p.documentShown("hw1.tex", "hw1.tex");
+  assert.deepEqual(messages(), [error.message]);
   // issues that are not a failed Build's are never taken down this way
   p.updateIssuesProxy(1, "Saving failed.", "error", [{ severity: "error", message: "Saving failed." }]);
-  p.documentEdited("other.tex");
-  assert.equal(p.updates.at(-1).issues[0].message, "Saving failed.");
+  p.documentEdited("other.tex", "other.tex");
+  assert.deepEqual(messages(), ["Saving failed."]);
+  // hw1 built: it does not come back
+  p.noteBuilt("hw1.tex");
+  p.documentShown("hw1.tex", "hw1.tex");
+  assert.deepEqual(messages(), ["Saving failed."]);
 });

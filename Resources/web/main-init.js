@@ -14,6 +14,7 @@ import { initBridgeSender } from "./app/bridge-sender.js";
 import { initDiffModal } from "./app/diff-modal.js";
 import { initContextMenu } from "./app/context-menu.js";
 import { initEditorSession } from "./app/editor-session.js";
+import { getEditorModelPath } from "./app/editor-session/model-path.js";
 import { initEditorTabsUi } from "./app/editor-tabs-ui.js";
 import { initEnvRegistry } from "./app/env-registry-ui.js";
 import { initFileTreeUi } from "./app/file-tree-ui.js";
@@ -523,14 +524,56 @@ export const initMain = () => {
             lastBuildMainFile = path;
             documentOwners.clear();
         };
-        // A failed Build's errors go once another document is edited (issues-proxy.ts).
-        window.addEventListener("tex64:dirty-state-changed", () => {
-            var _a;
-            const path = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveGroup) === null || _a === void 0 ? void 0 : _a.call(editorSession).currentFilePath;
-            if (!path || !/\.tex$/i.test(path))
+        // A failed Build's issues (issues-proxy.ts): taken down by an edit of a
+        // document that reads the failed file, shown again when that file is in
+        // front. A document's owner counts only once main has answered for it.
+        const knownOwnerOf = (path) => {
+            var _a, _b, _c;
+            const key = `${(_a = getWorkspaceRootKey()) !== null && _a !== void 0 ? _a : ""}\0${path}`;
+            const answered = (_b = documentOwners.get(key)) !== null && _b !== void 0 ? _b : lastDocumentOwners.get(key);
+            return answered ? answered.document : (_c = buildOps === null || buildOps === void 0 ? void 0 : buildOps.documentFor(path)) !== null && _c !== void 0 ? _c : null;
+        };
+        let editsWatched = false;
+        const watchEditsForBuildIssues = () => {
+            var _a, _b, _c, _d;
+            const api = (_b = (_a = appActions.getMonacoApi) === null || _a === void 0 ? void 0 : _a.call(appActions)) === null || _b === void 0 ? void 0 : _b.editor;
+            if (editsWatched || !(api === null || api === void 0 ? void 0 : api.onDidCreateModel))
                 return;
-            issuesProxy.documentEdited(documentOwnerOf(path));
-        });
+            editsWatched = true;
+            const watch = (model) => {
+                var _a;
+                (_a = model.onDidChangeContent) === null || _a === void 0 ? void 0 : _a.call(model, (event) => {
+                    // (a file loaded into the model is no edit)
+                    if (event === null || event === void 0 ? void 0 : event.isFlush)
+                        return;
+                    const path = getEditorModelPath(model);
+                    if (path && /\.tex$/i.test(path))
+                        issuesProxy.documentEdited(path, knownOwnerOf(path));
+                });
+            };
+            for (const model of (_d = (_c = api.getModels) === null || _c === void 0 ? void 0 : _c.call(api)) !== null && _d !== void 0 ? _d : [])
+                watch(model);
+            api.onDidCreateModel(watch);
+        };
+        const noteActiveFileForBuildIssues = () => {
+            var _a;
+            watchEditsForBuildIssues();
+            const path = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveFilePath) === null || _a === void 0 ? void 0 : _a.call(editorSession);
+            if (path && /\.tex$/i.test(path))
+                issuesProxy.documentShown(path, knownOwnerOf(path));
+        };
+        // A failed Build: which documents read the file it typeset.
+        const noteFailedBuild = (path) => {
+            issuesProxy.noteFailedBuild(path);
+            const bridge = window.tex64WordCount;
+            if (!path || !bridge)
+                return;
+            void bridge.documentFor(path).then((answer) => {
+                if ((answer === null || answer === void 0 ? void 0 : answer.ok) && Array.isArray(answer.including)) {
+                    issuesProxy.setFailedBuildReaders(path, answer.including.filter((entry) => typeof entry === "string"));
+                }
+            }, () => { });
+        };
         let blockPreviewActive = false;
         let activeBlockOriginalSnippet = null;
         let activeBlockEditMode = "none";
@@ -565,7 +608,10 @@ export const initMain = () => {
                 render: (group) => editorTabsUi.render(group),
             },
             buildOps: {
-                updateSynctexButtonState: () => buildOps.updateSynctexButtonState(),
+                updateSynctexButtonState: () => {
+                    buildOps.updateSynctexButtonState();
+                    noteActiveFileForBuildIssues();
+                },
                 handleSaveFormatError: (error) => buildOps.handleSaveFormatError(error),
             },
             settings: {
@@ -1062,7 +1108,10 @@ export const initMain = () => {
             scheduleAfterComposition: editorSession.scheduleAfterComposition,
             getDirtyPaths: () => editorSession.getDirtyPaths(),
             setEditorEmptyState: editorSession.setEditorGroupEmptyState,
-            updateSynctexButtonState: () => buildOps.updateSynctexButtonState(),
+            updateSynctexButtonState: () => {
+                buildOps.updateSynctexButtonState();
+                noteActiveFileForBuildIssues();
+            },
             getSplitViewEnabled: () => editorSession.getSplitViewEnabled(),
             setSplitViewEnabled: editorSession.setSplitViewEnabled,
         });
@@ -1481,8 +1530,11 @@ export const initMain = () => {
             build: {
                 handleBuildPreviewState: (payload) => buildOps.handleBuildPreviewState(payload),
                 setBuildState: (state, message) => buildOps.setBuildState(state, message),
-                setBuildTarget: (path) => noteBuildTarget(path),
-                noteFailedBuild: (path) => issuesProxy.noteFailedBuild(path),
+                setBuildTarget: (path) => {
+                    noteBuildTarget(path);
+                    issuesProxy.noteBuilt(path);
+                },
+                noteFailedBuild: (path) => noteFailedBuild(path),
                 chooseBuildTarget: (payload) => buildOps.chooseBuildTarget(payload),
                 handleFormatResult: (payload) => buildOps.handleFormatResult(payload),
                 handleBuildLog: (log) => buildOps.handleBuildLog(log),
