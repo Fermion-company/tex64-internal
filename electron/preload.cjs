@@ -7,7 +7,11 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 // (window-preferences.cjs; the times are stamped by preference-times.ts).
 try {
   const timesKey = "tex64.preferences.writtenAt.v1";
-  const seed = ipcRenderer.sendSync("tex64:windowSettingsSeed", localStorage.getItem(timesKey));
+  // (the lists a window's change is merged into entry by entry:
+  // window-preferences.cjs ENTRY_PREFERENCE_KEYS)
+  const entryKeys = ["tex64.custom-env-registry", "tex64.disabled-env-registry", "tex64.editor.formatSettings"];
+  const values = Object.fromEntries(entryKeys.map((key) => [key, localStorage.getItem(key)]).filter(([, value]) => value !== null));
+  const seed = ipcRenderer.sendSync("tex64:windowSettingsSeed", { times: localStorage.getItem(timesKey), values });
   if (Array.isArray(seed)) {
     for (const entry of seed) {
       if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {

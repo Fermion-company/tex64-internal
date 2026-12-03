@@ -224,7 +224,7 @@ const takeWindowSettingsSeed = () => {
     try { fs.unlinkSync(seedPath); } catch {}
   }
 };
-ipcMain.on("tex64:windowSettingsSeed", (event, preferenceTimes) => {
+ipcMain.on("tex64:windowSettingsSeed", (event, request) => {
   // Assigning returnValue answers the renderer, so it is assigned once.
   const seed = takeWindowSettingsSeed();
   if (seed || process.env.TEX64_ALLOW_MULTI_INSTANCE === "1") {
@@ -234,8 +234,9 @@ ipcMain.on("tex64:windowSettingsSeed", (event, preferenceTimes) => {
   // The first window: the preferences other windows changed before they closed.
   try {
     const changes = takePreferenceJournals(windowSessionDirectories());
-    event.returnValue = changes.length
-      ? resolvePreferenceChanges(changes, typeof preferenceTimes === "string" ? preferenceTimes : null) : null;
+    const times = typeof request?.times === "string" ? request.times : null;
+    const values = request?.values && typeof request.values === "object" ? request.values : {};
+    event.returnValue = changes.length ? resolvePreferenceChanges(changes, times, values) : null;
   } catch {
     event.returnValue = null;
   }

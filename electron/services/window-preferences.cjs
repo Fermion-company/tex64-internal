@@ -29,6 +29,12 @@ const PREFERENCE_KEYS = [
   "tex64.math-wysiwyg.autoSuggest",
 ];
 const PREFERENCE_PREFIXES = ["tex64.editor.", "tex64.appearance.", "tex64.math-insert-"];
+// Preferences that are lists of independent entries (JSON arrays and objects):
+// a window's change is the entries it added, removed or changed, applied to
+// the first window's value as it is then (an environment added in the first
+// window meanwhile stays). The other preferences are single values: per key,
+// the later change wins.
+const ENTRY_PREFERENCE_KEYS = ["tex64.custom-env-registry", "tex64.disabled-env-registry", "tex64.editor.formatSettings"];
 const JOURNAL_NAME = /^prefs-\d+-\d+-[0-9a-f-]{36}\.json$/;
 
 const isPreferenceKey = (key) => typeof key === "string" &&
@@ -61,41 +67,104 @@ const changedPreferences = ({ seed = null, entries = [], startedAt = 0, now = Da
     if (value === was) continue;
     const at = Number(times[key]);
     if (!Array.isArray(seed) && !(at >= startedAt)) continue;
-    changes.push({ key, value, at: Number.isFinite(at) ? at : now });
+    // (a list: its change is measured against what this window started from)
+    changes.push({ key, value, at: Number.isFinite(at) ? at : now,
+      ...(ENTRY_PREFERENCE_KEYS.includes(key) ? { was } : {}) });
   }
   return changes;
+};
+
+const parseJson = (text) => {
+  if (typeof text !== "string") return undefined;
+  try { return JSON.parse(text); } catch { return undefined; }
+};
+const sameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+// `current` with what changed from `was` to `now`: in an array the entries
+// added and removed (an entry is its whole JSON), in an object the members
+// changed, added and removed (a list inside merged the same way); undefined
+// when the shapes do not allow it (the window's value is taken then).
+const mergeEntries = (was, now, current) => {
+  if (Array.isArray(was) && Array.isArray(now) && Array.isArray(current)) {
+    const key = (entry) => JSON.stringify(entry);
+    const removed = new Set(was.map(key).filter((entry) => !now.some((item) => key(item) === entry)));
+    const kept = current.filter((entry) => !removed.has(key(entry)));
+    for (const entry of now) {
+      if (!was.some((item) => key(item) === key(entry)) && !kept.some((item) => key(item) === key(entry))) kept.push(entry);
+    }
+    return kept;
+  }
+  if (isObject(was) && isObject(now) && isObject(current)) {
+    const merged = { ...current };
+    for (const member of new Set([...Object.keys(was), ...Object.keys(now)])) {
+      if (sameJson(was[member], now[member])) continue;
+      if (!(member in now)) {
+        delete merged[member];
+        continue;
+      }
+      const inner = member in was && member in current ? mergeEntries(was[member], now[member], current[member]) : undefined;
+      merged[member] = inner === undefined ? now[member] : inner;
+    }
+    return merged;
+  }
+  return undefined;
 };
 
 /**
  * What the first window applies of the changes other windows left: per key,
  * a change older than the first window's own last change of it is skipped.
  */
-const resolvePreferenceChanges = (changes, timesText) => {
+const resolvePreferenceChanges = (changes, timesText, values = {}) => {
   const times = parseTimes(timesText);
   const apply = new Map();
+  const valueOf = (key) => (apply.has(key) ? apply.get(key) : typeof values?.[key] === "string" ? values[key] : null);
   for (const change of [...changes].sort((a, b) => a.at - b.at)) {
     if (!isPreferenceKey(change?.key) || !Number.isFinite(change.at)) continue;
+    const value = typeof change.value === "string" ? change.value : null;
+    if (ENTRY_PREFERENCE_KEYS.includes(change.key) && "was" in change) {
+      // the entries this window changed, on the value as it is now
+      const current = valueOf(change.key);
+      const merged = current === null || value === null ? undefined
+        : mergeEntries(parseJson(change.was ?? "null"), parseJson(value), parseJson(current));
+      apply.set(change.key, merged === undefined ? value : JSON.stringify(merged));
+      times[change.key] = Math.max(Number(times[change.key]) || 0, change.at);
+      continue;
+    }
     if (Number(times[change.key]) > change.at) continue;
     times[change.key] = change.at;
-    apply.set(change.key, typeof change.value === "string" ? change.value : null);
+    apply.set(change.key, value);
   }
   return { apply: [...apply], times };
 };
 
-const writePreferenceJournal = (directories, changes, { pid = process.pid, now = Date.now() } = {}) => {
-  if (!changes.length) return null;
-  const name = `prefs-${now}-${pid}-${randomUUID()}.json`;
+// One record per window process, rewritten whole at each close attempt: a
+// close that did not go ahead and a preference changed back since leave no
+// earlier record behind. Written beside it, then renamed: a reader never sees
+// half of it.
+const journalName = (() => {
+  let name = null;
+  return (pid, now) => (name ??= `prefs-${now}-${pid}-${randomUUID()}.json`);
+})();
+const writePreferenceJournal = (directories, changes, { pid = process.pid, now = Date.now(), name = journalName(pid, now) } = {}) => {
   let failure;
   for (const directory of directories) {
     const file = path.join(directory, name);
     try {
+      if (!changes.length) {
+        fs.rmSync(file, { force: true });
+        continue;
+      }
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(file, JSON.stringify(changes), { mode: 0o600, flag: "wx" });
+      const temporary = `${file}.tmp`;
+      fs.writeFileSync(temporary, JSON.stringify(changes), { mode: 0o600 });
+      fs.renameSync(temporary, file);
       return file;
     } catch (error) {
       failure = error;
     }
   }
+  if (!changes.length) return null;
   throw failure;
 };
 
@@ -111,14 +180,17 @@ const takePreferenceJournals = (directories) => {
     }
     for (const name of names) {
       const file = path.join(directory, name);
-      try {
-        const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (Array.isArray(parsed)) {
-          changes.push(...parsed.filter((change) => isPreferenceKey(change?.key) && Number.isFinite(change?.at) &&
-            (change.value === null || typeof change.value === "string")));
-        }
-      } catch {
-        // unreadable: dropped with the file
+      // (read twice before giving up: a window may be replacing it right now;
+      // one that still cannot be read is left for the next start)
+      let parsed;
+      for (let attempt = 0; attempt < 2 && parsed === undefined; attempt += 1) {
+        try { parsed = JSON.parse(fs.readFileSync(file, "utf8")); } catch { parsed = undefined; }
+      }
+      if (parsed === undefined) continue;
+      if (Array.isArray(parsed)) {
+        changes.push(...parsed.filter((change) => isPreferenceKey(change?.key) && Number.isFinite(change?.at) &&
+          (change.value === null || typeof change.value === "string") &&
+          (!("was" in change) || change.was === null || typeof change.was === "string")));
       }
       try { fs.unlinkSync(file); } catch {}
     }
@@ -127,6 +199,6 @@ const takePreferenceJournals = (directories) => {
 };
 
 module.exports = {
-  PREFERENCE_TIMES_KEY, PREFERENCE_KEYS, PREFERENCE_PREFIXES,
+  PREFERENCE_TIMES_KEY, PREFERENCE_KEYS, PREFERENCE_PREFIXES, ENTRY_PREFERENCE_KEYS, mergeEntries,
   isPreferenceKey, changedPreferences, resolvePreferenceChanges, writePreferenceJournal, takePreferenceJournals,
 };
