@@ -409,7 +409,11 @@ const inaccessibleDirectory = (error) => ["EACCES", "EPERM", "EROFS"].includes(e
 const sameInode = (left, right) => left.dev === right.dev && left.ino === right.ino;
 const changedFile = () => Object.assign(new Error("Invalid path."), { code: "FILE_WRITE_IDENTITY_CHANGED" });
 // The save handler's own wording for this case; the editor waits for the
-// outside version instead of reporting a failure.
+// outside version instead of reporting a failure. The file at the name is not
+// the one this write checked: replaced, or changed (its ctime moves for its
+// times, permissions or attributes too, which a sync client may touch while
+// a save is staged). Nothing was written; the editor keeps its buffer, and
+// its next save compares the text on disk again (tex64-internal #135).
 const changedOnDisk = () => Object.assign(
   new Error("The file changed on disk before this save completed. Your editor buffer was kept."),
   { code: "FILE_SAVE_CONFLICT" },
@@ -497,7 +501,7 @@ async function openOriginal(destination, original, access) {
   const file = await fs.open(destination, noFollow(access));
   try {
     const stat = await file.stat({ bigint: true });
-    if (!stat.isFile() || !sameInode(stat, original)) throw changedFile();
+    if (!stat.isFile() || !sameInode(stat, original)) throw changedOnDisk();
     return file;
   } catch (error) {
     await file.close().catch(() => {});
@@ -557,7 +561,7 @@ async function overwriteInPlace(destination, bytes, original) {
     const previous = await reader.readFile().finally(() => reader.close());
     recovery = await writeRecovery(destination, original, previous, bytes);
     const current = await file.stat({ bigint: true });
-    if (current.ctimeNs !== original.ctimeNs) throw changedFile();
+    if (current.ctimeNs !== original.ctimeNs) throw changedOnDisk();
     if (!await namesHandle(destination, file)) throw changedOnDisk();
     const mode = Number(original.mode & 0o7777n);
     try {
@@ -677,9 +681,14 @@ function interruptedMix(current, previous, proposed) {
 
 // Settles one leftover recovery file of `destination` (whose lock is held):
 // - never finished (its inode was not touched yet): removed;
-// - for another inode, or the file was since changed by someone else: kept;
 // - the file holds the complete old or new version: removed;
-// - the file holds an interrupted mix: the old version is written back first.
+// - the file holds an interrupted mix: the old version is written back first;
+// - the file was since changed by someone else: kept, and settled again at
+//   each later open or save of the file, so it goes once the file holds
+//   either version again (tex64-internal #135). The same holds for the file
+//   another program has since put in its place (a new inode of the same
+//   name), which is never written back. Until then the recovery file may hold
+//   the only copy of both versions; it is never removed for that.
 async function settleRecovery(recoveryFile, destination, ownership) {
   const recovery = await readRecoveryHeader(recoveryFile);
   if (!recovery) return;
@@ -690,8 +699,11 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   const { header } = recovery;
   const named = await fs.lstat(destination, { bigint: true }).catch(ifMissing);
   const birth = String(named?.birthtimeNs ?? 0n);
-  if (!named?.isFile() || named.dev !== recovery.dev || String(named.ino) !== header.ino ||
-      (birth !== "0" && header.birthtimeNs !== "0" && birth !== header.birthtimeNs)) return;
+  if (!named?.isFile() || named.dev !== recovery.dev) return;
+  const sameFile = String(named.ino) === header.ino &&
+    !(birth !== "0" && header.birthtimeNs !== "0" && birth !== header.birthtimeNs);
+  // (another inode is this recovery's file only under its own name)
+  if (!sameFile && header.name !== path.basename(destination)) return;
   if (!await recoverySettled(recovery, ownership)) return;
   const contents = await fs.readFile(recoveryFile);
   const previous = contents.subarray(recovery.offset, recovery.offset + header.old.size);
@@ -704,7 +716,7 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   const reader = await openOriginal(destination, named, constants.O_RDONLY);
   const current = await reader.readFile().finally(() => reader.close());
   if (!matches(current, header.old) && !matches(current, header.new)) {
-    if (!interruptedMix(current, previous, proposed)) return;
+    if (!sameFile || !interruptedMix(current, previous, proposed)) return;
     const writer = await openOriginal(destination, named, constants.O_WRONLY);
     try {
       await putInPlace(writer, previous, Number(named.mode & 0o7777n));
@@ -824,7 +836,7 @@ async function replaceProjectFile(filename, destination, bytes, { mode, exclusiv
     if (replace === true) {
       if (stat) {
         const current = await fs.lstat(destination, { bigint: true });
-        if (!sameInode(current, stat) || current.ctimeNs !== stat.ctimeNs) throw changedFile();
+        if (!sameInode(current, stat) || current.ctimeNs !== stat.ctimeNs) throw changedOnDisk();
       }
       try {
         if (!exclusive) {

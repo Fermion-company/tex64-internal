@@ -184,6 +184,33 @@ if (process.argv[2] === "crash-child") {
     assert.equal((await leftovers(f.root)).length, 1, "both versions stay available");
   });
 
+  test("a recovery file kept for a file since replaced goes once that file holds its old or new version again (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    const other = path.join(f.root, "other.tex");
+    const old = "old version with a long tail\n".repeat(20);
+    await fsp.writeFile(doc, old);
+    await fsp.link(doc, path.join(f.base, "alias.tex"));
+    assert.equal(await interrupt({ file: doc, content: "new\n", locks: f.locks, name: "truncate", mode: "before" }), null);
+    // A sync client puts its own copy in place (a new inode), holding neither version.
+    const replace = async (text) => {
+      const temporary = path.join(f.root, ".doc.sync");
+      await fsp.writeFile(temporary, text);
+      await fsp.rename(temporary, doc);
+    };
+    await replace("written elsewhere\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "written elsewhere\n");
+    assert.equal((await leftovers(f.root)).length, 1, "it may hold the only copy of both versions");
+    // another file of the folder with those very bytes says nothing about doc.tex
+    await fsp.writeFile(other, "new\n");
+    assert.equal(await f.workspace.readFile("other.tex"), "new\n");
+    assert.equal((await leftovers(f.root)).length, 1);
+    // the file holds the save's text again: nothing is left only there
+    await replace("new\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "new\n");
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
   const fileHandlers = (workspace, replies) => {
     const ctx = createWorkspaceContext({
       fs, fsp, path, workspace, WorkspaceError, state: {}, sendIssues: () => {},
@@ -234,6 +261,39 @@ if (process.argv[2] === "crash-child") {
     await fileHandlers(f.workspace, replies).handleSaveFile("doc.tex", "OUTSIDE\neditor text\n", { expectedContent: "OUTSIDE\n" });
     assert.equal(replies.at(-1).ok, true);
     assert.equal(await fsp.readFile(doc, "utf8"), "OUTSIDE\neditor text\n");
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  test("a sync client touching only the file's times during a save: reported as changed on disk, saved on the retry (#135)", async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    await fsp.writeFile(doc, "old text\n");
+    const open = fsp.open;
+    let touched = 0;
+    t.mock.method(fsp, "open", async (filename, flags, ...args) => {
+      const handle = await open(filename, flags, ...args);
+      // While the new bytes are staged (rename route) or the recovery copy
+      // is written (in-place route): the times change, the text does not.
+      if (flags === "wx" && /\.tex64-(?:write|recovery)\.tmp-/.test(path.basename(String(filename))) && touched === 0) {
+        touched += 1;
+        const later = new Date(Date.now() + 5_000);
+        await fsp.utimes(doc, later, later);
+      }
+      return handle;
+    });
+    t.mock.method(console, "warn", () => {});
+    const replies = [];
+    const handlers = fileHandlers(f.workspace, replies);
+    await handlers.handleSaveFile("doc.tex", "editor text\n", { expectedContent: "old text\n" });
+    assert.equal(touched, 1);
+    assert.deepEqual(replies.map(({ type, ok }) => [type, ok]), [["saveResult", false]]);
+    assert.doesNotMatch(replies[0].error, /Invalid path/);
+    assert.match(replies[0].error, /changed on disk.*buffer was kept/);
+    assert.equal(await fsp.readFile(doc, "utf8"), "old text\n");
+    // the retry checks the text again: unchanged, so the save goes through
+    await handlers.handleSaveFile("doc.tex", "editor text\n", { expectedContent: "old text\n" });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(await fsp.readFile(doc, "utf8"), "editor text\n");
     assert.deepEqual(await leftovers(f.root), []);
   });
 
