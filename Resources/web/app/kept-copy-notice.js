@@ -1,26 +1,27 @@
 // "The last save did not finish": a save was interrupted and the file changed
 // by another app before TeX64 could settle it, so the host kept what that save
-// was writing (project-file-writes.cjs). The editor says so once per launch
-// for each such copy, while the file it belongs to is the one on screen; a
-// file opened behind another tab waits until it is shown. Opening a file with
-// nothing kept says nothing.
+// was writing (project-file-writes.cjs). Each time such a file is opened, the
+// editor says so once, while the file is the one on screen; a file opened
+// behind another tab waits until it is shown. It stops saying so for a copy
+// once "Show in Finder" was pressed for it, until the next launch. Opening a
+// file with nothing kept says nothing.
 export const createKeptCopyNotices = (deps) => {
-    const told = new Set();
+    // the copies "Show in Finder" was pressed for, this launch
+    const revealed = new Set();
+    // per file, the copy to tell of at its next showing: one per opening
     const waiting = new Map();
     const tell = (path) => {
-        var _a;
-        const copies = ((_a = waiting.get(path)) !== null && _a !== void 0 ? _a : []).filter((copy) => !told.has(copy));
-        if (!copies.length) {
+        const copy = waiting.get(path);
+        if (copy === undefined)
+            return;
+        if (revealed.has(copy)) {
             waiting.delete(path);
             return;
         }
-        waiting.set(path, copies);
         if (deps.activePath() !== path)
             return;
-        if (!deps.show(path, copies[0]))
+        if (!deps.show(path, copy))
             return;
-        for (const copy of copies)
-            told.add(copy);
         waiting.delete(path);
     };
     return {
@@ -29,17 +30,25 @@ export const createKeptCopyNotices = (deps) => {
             if (!path)
                 return;
             const named = Array.isArray(copies) ? copies.filter((copy) => typeof copy === "string" && copy !== "") : [];
-            if (!named.length) {
+            const copy = named.find((name) => !revealed.has(name));
+            if (copy === undefined) {
                 waiting.delete(path);
                 return;
             }
-            waiting.set(path, named);
+            waiting.set(path, copy);
             tell(path);
         },
         // Another file came on screen.
         shown(path) {
             if (path && waiting.has(path))
                 tell(path);
+        },
+        // "Show in Finder" was pressed for `copy`.
+        revealed(copy) {
+            revealed.add(copy);
+            for (const [path, waitingCopy] of waiting)
+                if (waitingCopy === copy)
+                    waiting.delete(path);
         },
     };
 };

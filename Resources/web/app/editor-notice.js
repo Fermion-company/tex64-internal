@@ -28,7 +28,17 @@ export const showEditorNotice = (anchor, message, options = {}) => {
         return Object.assign(() => { }, { shown: false });
     }
     hideEditorNotice();
+    const durationMs = (_c = options.durationMs) !== null && _c !== void 0 ? _c : (tone === "error" || options.action ? 7000 : 4000);
     const element = document.createElement("div");
+    const entry = { element, timer: null, owner: (_d = options.owner) !== null && _d !== void 0 ? _d : null, tone };
+    const startTimer = () => {
+        if (entry.timer !== null)
+            window.clearTimeout(entry.timer);
+        entry.timer = window.setTimeout(() => {
+            if (current === entry)
+                hideEditorNotice();
+        }, durationMs);
+    };
     element.className = `editor-notice is-${tone}`;
     element.setAttribute("role", tone === "error" ? "alert" : "status");
     const text = document.createElement("span");
@@ -58,7 +68,8 @@ export const showEditorNotice = (anchor, message, options = {}) => {
         button.title = label;
         button.addEventListener("click", (event) => {
             event.stopPropagation();
-            hideEditorNotice();
+            if (current === entry)
+                startTimer();
             run();
         });
         element.appendChild(button);
@@ -77,12 +88,7 @@ export const showEditorNotice = (anchor, message, options = {}) => {
         element.style.right = "16px";
         element.style.top = "52px";
     }
-    const durationMs = (_c = options.durationMs) !== null && _c !== void 0 ? _c : (tone === "error" || options.action ? 7000 : 4000);
-    const entry = { element, timer: null, owner: (_d = options.owner) !== null && _d !== void 0 ? _d : null, tone };
-    entry.timer = window.setTimeout(() => {
-        if (current === entry)
-            hideEditorNotice();
-    }, durationMs);
+    startTimer();
     current = entry;
     return Object.assign(() => {
         if (current === entry)
