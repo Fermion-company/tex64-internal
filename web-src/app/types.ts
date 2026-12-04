@@ -489,7 +489,7 @@ export type BridgeWindow = Window &
       message?: string;
       requestId?: number;
     }) => void;
-    tex64OpenFileResult?: (payload: { path: string; content?: string; error?: string }) => void;
+    tex64OpenFileResult?: (payload: { path: string; content?: string; error?: string; keptCopies?: string[] }) => void;
     tex64SaveResult?: (payload: {
       path: string;
       ok: boolean;

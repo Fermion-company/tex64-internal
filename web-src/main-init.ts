@@ -78,6 +78,8 @@ import { resolveLivePreviewWorkspacePath } from "./app/live-preview-path.js";
 import { prepareRendererForQuit } from "./app/quit-preparation.js";
 import { describeSaveFailure, setupSaveStatusUi } from "./app/save-status-ui.js";
 import { showEditorNotice } from "./app/editor-notice.js";
+import { createKeptCopyNotices } from "./app/kept-copy-notice.js";
+import { INTERRUPTED_SAVE_HELP_PATH, tex64Url } from "./app/platform-links.js";
 import type {
   BlockContext,
   DetectedBlockSnapshot,
@@ -607,10 +609,30 @@ export const initMain = () => {
     for (const model of api.getModels?.() ?? []) watch(model);
     api.onDidCreateModel(watch);
   };
-  const noteActiveFileForBuildIssues = () => {
+  // "The last save did not finish": a recovery file the host had to keep for
+  // the file (kept-copy-notice.ts). Show in Finder leads to what that save
+  // was writing, written out beside the file (project-file-writes.cjs).
+  const keptCopyNotices = createKeptCopyNotices({
+    activePath: () => editorSession?.getActiveFilePath?.() ?? null,
+    show: (path, copy) => showEditorNotice(null, uiText("The last save did not finish.", "前回の保存が完了していません。"), {
+      owner: "kept-copy",
+      durationMs: 10000,
+      action: {
+        label: uiText("Show in Finder", "Finderで表示"),
+        run: () => { postToNative({ type: "revealKeptCopy", path, copy }); },
+      },
+      help: {
+        label: uiText("Help", "ヘルプ"),
+        run: () => { postToNative({ type: "shell:openExternal", url: tex64Url(INTERRUPTED_SAVE_HELP_PATH, getUiLocale()) }, true); },
+      },
+    }).shown,
+  });
+  // The file on screen changed (each editor group's tab switch).
+  const noteActiveFile = () => {
     watchEditsForBuildIssues();
     const path = editorSession?.getActiveFilePath?.();
     if (path && /\.tex$/i.test(path)) issuesProxy.documentShown(path, knownOwnerOf(path));
+    keptCopyNotices.shown(path);
   };
   // A failed Build: which documents read the file it typeset.
   const noteFailedBuild = (path: string | null) => {
@@ -663,7 +685,7 @@ export const initMain = () => {
     buildOps: {
       updateSynctexButtonState: () => {
         buildOps.updateSynctexButtonState();
-        noteActiveFileForBuildIssues();
+        noteActiveFile();
       },
       handleSaveFormatError: (error) => buildOps.handleSaveFormatError(error),
     },
@@ -1196,7 +1218,7 @@ export const initMain = () => {
     setEditorEmptyState: editorSession.setEditorGroupEmptyState,
     updateSynctexButtonState: () => {
       buildOps.updateSynctexButtonState();
-      noteActiveFileForBuildIssues();
+      noteActiveFile();
     },
     getSplitViewEnabled: () => editorSession.getSplitViewEnabled(),
     setSplitViewEnabled: editorSession.setSplitViewEnabled,
@@ -1502,6 +1524,7 @@ export const initMain = () => {
     },
     bridgeWindow,
     postToNative: (payload, silent) => postToNative(payload, silent),
+    onKeptCopies: (path, copies) => keptCopyNotices.opened(path, copies),
     updateIssues: updateIssuesProxy,
     handleWorkspaceUpdate: (payload) => {
       // The chat list belongs to the workspace root: it is fetched when the

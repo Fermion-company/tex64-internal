@@ -311,6 +311,9 @@ type BridgeHandlersDeps = {
       fetchedAt?: number;
     }) => void;
   };
+  // Opening a file found recovery files of an interrupted save that had to
+  // be kept for it (kept-copy-notice.ts).
+  onKeptCopies?: (path: string, copies: unknown) => void;
   editorSession: {
     handleExternalFileChange: (payload: { path: string; content: string | null; fileDeleted?: boolean }) => void;
     handleOpenFileResult: (payload: {
@@ -421,6 +424,8 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
 
   bridgeWindow.tex64OpenFileResult = (payload) => {
     deps.editorSession.handleOpenFileResult(payload);
+    // after the tab is in place: the notice is for the file on screen
+    if (typeof payload?.path === "string" && !payload.error) deps.onKeptCopies?.(payload.path, payload.keptCopies);
   };
 
   bridgeWindow.tex64SaveResult = (payload) => {
@@ -552,6 +557,7 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
           path: string;
           content?: string;
           error?: string;
+          keptCopies?: string[];
         });
         break;
       case "file:externalChange": {
