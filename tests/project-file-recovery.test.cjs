@@ -281,15 +281,124 @@ if (process.argv[2] === "crash-child") {
     ].sort());
   });
 
-  const fileHandlers = (workspace, replies) => {
+  const fileHandlers = (workspace, replies, shown = []) => {
     const ctx = createWorkspaceContext({
       fs, fsp, path, workspace, WorkspaceError, state: {}, sendIssues: () => {},
       sendToRenderer: (type, payload) => replies.push({ type, ...payload }),
+      shell: { showItemInFolder: (file) => shown.push(file) },
     });
     ctx.updateWorkspaceIfNeeded = async () => {};
     ctx.requestIndex = () => {};
     return createWorkspaceFileHandlers(ctx);
   };
+
+  test("opening a file says which recovery files had to be kept for it, and nothing otherwise (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const replies = [];
+    const handlers = fileHandlers(f.workspace, replies);
+    await fsp.writeFile(path.join(f.root, "other.tex"), "other\n");
+    await handlers.handleOpenFile("other.tex");
+    assert.equal(replies.at(-1).content, "other\n");
+    assert.equal("keptCopies" in replies.at(-1), false, "nothing to say");
+    const { copy } = await undecided(f);
+    await handlers.handleOpenFile("doc.tex");
+    assert.equal(replies.at(-1).content, "written by another editor\n");
+    assert.deepEqual(replies.at(-1).keptCopies, [copy]);
+    // another file of the folder is not this one's concern
+    await handlers.handleOpenFile("other.tex");
+    assert.equal("keptCopies" in replies.at(-1), false);
+    // the file holds the text being saved again: the recovery file settles as before
+    await fsp.writeFile(path.join(f.root, "doc.tex"), "the text being saved\n");
+    await handlers.handleOpenFile("doc.tex");
+    assert.equal("keptCopies" in replies.at(-1), false);
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  test("the text an interrupted save was writing is put beside the file, never over anything, and stays (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy, file } = await undecided(f);
+    const raw = await fsp.readFile(file);
+    const recovered = path.join(f.root, "doc.recovered.tex");
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.equal(await fsp.readFile(recovered, "utf8"), "the text being saved\n");
+    assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n", "the file itself is never touched");
+    assert.deepEqual(await fsp.readFile(file), raw, "nor is the recovery file");
+    // asked again: the same file, nothing new
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), ["doc.recovered.tex"]);
+    // the recovery file settles as before; what was written for the person stays
+    await fsp.writeFile(doc, "the text being saved\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "the text being saved\n");
+    assert.deepEqual(await leftovers(f.root), []);
+    assert.equal(await fsp.readFile(recovered, "utf8"), "the text being saved\n");
+  });
+
+  test("a name taken by another file is left alone and the next one is used (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { copy } = await undecided(f);
+    await fsp.writeFile(path.join(f.root, "doc.recovered.tex"), "someone's own file\n");
+    const second = path.join(f.root, "doc.recovered-2.tex");
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), second);
+    assert.equal(await fsp.readFile(path.join(f.root, "doc.recovered.tex"), "utf8"), "someone's own file\n");
+    assert.equal(await fsp.readFile(second, "utf8"), "the text being saved\n");
+  });
+
+  for (const [label, damage] of [
+    ["one letter changed", (raw) => Buffer.concat([raw.subarray(0, -2), Buffer.from("X\n")])],
+    ["its end cut off", (raw) => raw.subarray(0, -5)],
+  ]) {
+    test(`a recovery file that no longer holds the text exactly is shown itself, nothing written (#135): ${label}`, { timeout: 30_000 }, async (t) => {
+      const f = await sandbox(t);
+      const { copy, file } = await undecided(f);
+      await fsp.writeFile(file, damage(await fsp.readFile(file)));
+      const later = new Date(Date.now() + 5 * 60_000);
+      await fsp.utimes(file, later, later);
+      assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), file);
+      assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+    });
+  }
+
+  test("a folder that takes no new file: the recovery file is shown, nothing written (#135)", { timeout: 30_000, skip: process.platform === "win32" }, async (t) => {
+    const f = await sandbox(t);
+    const { copy, file } = await undecided(f);
+    t.mock.method(console, "warn", () => {});
+    await fsp.chmod(f.root, 0o555);
+    try {
+      assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), file);
+      assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+    } finally {
+      await fsp.chmod(f.root, 0o755);
+    }
+  });
+
+  test("Show in Finder shows the file written, the original once the recovery file has settled, and only host paths (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy } = await undecided(f);
+    const shown = [];
+    const handlers = fileHandlers(f.workspace, [], shown);
+    await handlers.handleRevealKeptCopy("doc.tex", copy);
+    assert.deepEqual(shown, [path.join(f.root, "doc.recovered.tex")]);
+    // a name that is no recovery file, or one that has gone: the file itself
+    await handlers.handleRevealKeptCopy("doc.tex", "../../etc/passwd");
+    await handlers.handleRevealKeptCopy("doc.tex", ".tex64-recovery.tmp-1-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
+    assert.deepEqual(shown.slice(1), [doc, doc]);
+    // outside the project: nothing
+    t.mock.method(console, "warn", () => {});
+    await handlers.handleRevealKeptCopy("../outside.tex", copy);
+    assert.equal(shown.length, 3);
+  });
+
+  test("names for the text of an interrupted save keep the extension last, on both kinds of path (#135)", () => {
+    const { recoveredFileNames } = require("../electron/services/project-file-writes.cjs");
+    assert.deepEqual(recoveredFileNames("C:\\Users\\me\\Thesis.v2\\Main.TEX", path.win32).slice(0, 2),
+      ["C:\\Users\\me\\Thesis.v2\\Main.recovered.TEX", "C:\\Users\\me\\Thesis.v2\\Main.recovered-2.TEX"]);
+    assert.equal(recoveredFileNames("\\\\server\\share\\paper\\refs.bib", path.win32)[0], "\\\\server\\share\\paper\\refs.recovered.bib");
+    assert.equal(recoveredFileNames("C:\\project\\Makefile", path.win32)[0], "C:\\project\\Makefile.recovered");
+    assert.equal(recoveredFileNames("/project/a.b/doc.tex", path.posix)[0], "/project/a.b/doc.recovered.tex");
+    assert.equal(recoveredFileNames("/project/.latexmkrc", path.posix)[0], "/project/.latexmkrc.recovered");
+    assert.equal(recoveredFileNames("/project/doc.tex", path.posix).length, 20);
+    assert.ok(recoveredFileNames("/project/doc.tex", path.posix).every((name) => !isStagingName(name)));
+  });
 
   test("an outside program replacing the file during an in-place save gets no success reply and keeps its bytes", async (t) => {
     const f = await sandbox(t);
@@ -326,6 +435,10 @@ if (process.argv[2] === "crash-child") {
     assert.ok(kept?.startsWith(".tex64-recovery."));
     assert.ok((await fsp.readFile(path.join(f.root, kept), "utf8")).endsWith("editor text\n"));
     t.mock.restoreAll();
+    // the failed save said so already: opening the file adds nothing (#135)
+    await fileHandlers(f.workspace, replies).handleOpenFile("doc.tex");
+    assert.equal(replies.at(-1).type, "openFileResult");
+    assert.equal("keptCopies" in replies.at(-1), false);
     assert.equal(await f.workspace.readFile("doc.tex"), "OUTSIDE\n", "the outside version is never overwritten");
     // The editor merges the outside version and saves again: superseded.
     await fileHandlers(f.workspace, replies).handleSaveFile("doc.tex", "OUTSIDE\neditor text\n", { expectedContent: "OUTSIDE\n" });

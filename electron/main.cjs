@@ -2856,6 +2856,10 @@ const handleRendererMessage = (event, message) => {
     workspaceHandlers.handleRevealInFinder(message.path);
     return;
   }
+  if (type === "revealKeptCopy") {
+    void workspaceHandlers.handleRevealKeptCopy(message.path, message.copy);
+    return;
+  }
   if (type === "openInTerminal") {
     workspaceHandlers.handleOpenInTerminal(message.path);
     return;

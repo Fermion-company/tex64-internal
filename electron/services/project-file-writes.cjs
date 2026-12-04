@@ -713,6 +713,14 @@ function interruptedMix(current, previous, proposed) {
   return true;
 }
 
+const KEPT = "kept";
+// Whether `named` is the very file a recovery record was written for.
+const sameFileAs = (header, named) => {
+  const birth = String(named?.birthtimeNs ?? 0n);
+  return String(named.ino) === header.ino &&
+    !(birth !== "0" && header.birthtimeNs !== "0" && birth !== header.birthtimeNs);
+};
+
 // Settles one leftover recovery file of `destination` (whose lock is held):
 // - never finished (its inode was not touched yet): removed;
 // - itself changed since it was written (readRecoveryHeader): left alone;
@@ -723,7 +731,8 @@ function interruptedMix(current, previous, proposed) {
 //   either version again (tex64-internal #135). The same holds for the file
 //   another program has since put in its place (a new inode of the same
 //   name), which is never written back. Until then the recovery file may hold
-//   the only copy of both versions; it is never removed for that.
+//   the only copy of both versions; it is never removed for that, and this
+//   returns KEPT.
 async function settleRecovery(recoveryFile, destination, ownership) {
   const recovery = await readRecoveryHeader(recoveryFile);
   if (!recovery) return;
@@ -733,10 +742,8 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   }
   const { header } = recovery;
   const named = await fs.lstat(destination, { bigint: true }).catch(ifMissing);
-  const birth = String(named?.birthtimeNs ?? 0n);
   if (!named?.isFile() || named.dev !== recovery.dev) return;
-  const sameFile = String(named.ino) === header.ino &&
-    !(birth !== "0" && header.birthtimeNs !== "0" && birth !== header.birthtimeNs);
+  const sameFile = sameFileAs(header, named);
   // (another inode is this recovery's file only under its own name)
   if (!sameFile && header.name !== path.basename(destination)) return;
   if (!await recoverySettled(recovery, ownership)) return;
@@ -753,7 +760,7 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   const reader = await openOriginal(destination, named, constants.O_RDONLY);
   const current = await reader.readFile().finally(() => reader.close());
   if (!matches(current, header.old) && !matches(current, header.new)) {
-    if (!sameFile || !interruptedMix(current, previous, proposed)) return;
+    if (!sameFile || !interruptedMix(current, previous, proposed)) return KEPT;
     const writer = await openOriginal(destination, named, constants.O_WRONLY);
     try {
       await putInPlace(writer, previous, Number(named.mode & 0o7777n));
@@ -764,33 +771,105 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   await removeStage(recoveryFile);
 }
 
+const retainedHere = (file) => [...retainedRecoveries.values()].some((files) => files.has(file));
+
+// Settles the recovery files of `destination`. Returns those it had to keep
+// for it (the file changed by someone else since), other than the ones a save
+// of this process kept a moment ago: that save's failure already said so.
 async function settleRecoveries(destination, ownership = {}) {
+  const kept = [];
   try {
     const named = await fs.lstat(destination, { bigint: true }).catch(ifMissing);
-    if (!named?.isFile()) return;
+    if (!named?.isFile()) return kept;
     for (const file of await recoveryCandidates(destination, named.dev)) {
-      await settleRecovery(file, destination, ownership);
+      if (await settleRecovery(file, destination, ownership) === KEPT && !retainedHere(file)) kept.push(file);
     }
   } catch (error) {
     console.warn("[project write] Could not check an interrupted save:", error?.message ?? error);
   }
+  return kept;
 }
 
 // Called before a project file is read. Takes the file's lock only when a
 // recovery file is present, and never while holding another file's lock.
+// Returns the recovery files kept for it (settleRecoveries).
 async function recoverProjectFile(filename, options = {}) {
   try {
     const destination = canonicalPath(filename);
     const named = await fs.lstat(destination, { bigint: true }).catch(ifMissing);
-    if (!named?.isFile() || !(await recoveryCandidates(destination, named.dev)).length) return;
+    if (!named?.isFile() || !(await recoveryCandidates(destination, named.dev)).length) return [];
     const parent = held.getStore();
-    if (parent && !ownsKey(parent, keyOf(destination))) return;
-    await withProjectFileWrites([filename], ([target]) => settleRecoveries(target, options.ownership), options);
+    if (parent && !ownsKey(parent, keyOf(destination))) return [];
+    return await withProjectFileWrites([filename], ([target]) => settleRecoveries(target, options.ownership), options);
   } catch (error) {
     if (error?.code !== "FILE_WRITE_BUSY") {
       console.warn("[project write] Could not check an interrupted save:", error?.message ?? error);
     }
+    return [];
   }
+}
+
+// Where the text a save that never finished was writing is put for a person:
+// beside the file, as "<name>.recovered<ext>", then "<name>.recovered-2<ext>"
+// and on for names other files have taken. The extension stays last, so the
+// file opens the way the original does. `paths` is the platform's path module.
+function recoveredFileNames(filename, paths = path) {
+  const directory = paths.dirname(filename);
+  const base = paths.basename(filename);
+  const ext = paths.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  return Array.from({ length: 20 }, (_, i) => paths.join(directory, `${stem}.recovered${i ? `-${i + 1}` : ""}${ext}`));
+}
+
+// The text a save that never finished was writing, kept in `copyName` (one of
+// the recovery files recoverProjectFile kept for `filename`), as a file of its
+// own beside it (recoveredFileNames) that a person can open. It never touches
+// `filename` or the recovery file, which settles as before, and never
+// replaces a file; what it writes is the person's and is never removed.
+// Returns the file to show: the one written, or one that already holds exactly
+// that text. When the text cannot be cut out exactly (the recovery file is
+// incomplete or has been changed), no name is free, or the folder takes no new
+// file, it returns the recovery file itself. null: no such recovery file.
+async function extractKeptCopy(filename, copyName, { projectRoot, ...lockOptions } = {}) {
+  if (!RECOVERY_NAME.test(String(copyName))) return null;
+  const destination = canonicalPath(filename);
+  const named = await fs.lstat(destination, { bigint: true }).catch(ifMissing);
+  if (!named?.isFile()) return null;
+  const found = await withProjectFileWrites([filename], async () => {
+    const file = (await recoveryCandidates(destination, named.dev)).find((candidate) => path.basename(candidate) === copyName);
+    const recovery = file && await readRecoveryHeader(file);
+    if (!recovery) return null;
+    const { header } = recovery;
+    if (!header || (header.name !== path.basename(destination) && !sameFileAs(header, named))) return { file };
+    const contents = await fs.readFile(file);
+    const previous = contents.subarray(recovery.offset, recovery.offset + header.old.size);
+    const proposed = contents.subarray(recovery.offset + header.old.size);
+    if (contents.length !== recovery.size || !matches(previous, header.old) || !matches(proposed, header.new)) return { file };
+    return { file, text: Buffer.from(proposed), digest: header.new };
+  }, lockOptions);
+  if (!found?.text) return found?.file ?? null;
+  const holdsText = async (target) => {
+    const bytes = await fs.readFile(target).catch(() => null);
+    return Boolean(bytes) && matches(bytes, found.digest);
+  };
+  for (const target of recoveredFileNames(destination)) {
+    try {
+      if (await fs.lstat(target).catch(ifMissing)) {
+        if (await holdsText(target)) return target;
+        continue;
+      }
+      await writeProjectFile(target, found.text, { exclusive: true, durable: true, projectRoot, ...lockOptions });
+      return target;
+    } catch (error) {
+      if (error?.code === "EEXIST") {
+        if (await holdsText(target)) return target;
+        continue;
+      }
+      console.warn("[project write] Could not write the text of an interrupted save:", error?.message ?? error);
+      return found.file;
+    }
+  }
+  return found.file;
 }
 
 // For volumes without hard links: an exclusive create never replaces another
@@ -899,4 +978,5 @@ async function replaceProjectFile(filename, destination, bytes, { mode, exclusiv
 
 module.exports = {
   configureProjectFileLocks, withProjectFileWrites, writeProjectFile, recoverProjectFile, isStagingName, ownerGone,
+  extractKeptCopy, recoveredFileNames,
 };
