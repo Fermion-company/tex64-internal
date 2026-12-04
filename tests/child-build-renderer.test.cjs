@@ -52,7 +52,7 @@ test("Build saves both buffers, ignores a double click, and shows the root PDF b
     const noop = () => {};
     const notices = [];
     const stubs = {
-      i18n: { uiText: (en) => en, getUiLocale: () => "en" },
+      i18n: { uiText: (en) => en, getUiLocale: () => "en", setLocalizedAttribute: (el, name, value) => el.setAttribute(name, value) },
       "collab/session": { collabSession: { getState: () => ({ active: false }) } },
       "build-log-view": {},
       "editor-notice": { hideEditorNotice: noop, showEditorNotice: (_at, text) => notices.push(text) },
