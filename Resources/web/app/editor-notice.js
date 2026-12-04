@@ -1,6 +1,8 @@
 // A short message under the toolbar control the user just used: what the
 // click did, or why it could not. The Issues panel is often closed, so a
 // result reported only there reads as "nothing happened".
+// The ▾ of explain.ts, turned to point at where it leads.
+const HELP_CHEVRON = '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let current = null;
 export const hideEditorNotice = (owner) => {
     if (!current)
@@ -23,7 +25,7 @@ export const showEditorNotice = (anchor, message, options = {}) => {
     // One note at a time: a passing remark does not push aside another
     // control's error (a failed save still waiting to be read).
     if (current && tone === "info" && current.tone === "error" && current.owner !== ((_b = options.owner) !== null && _b !== void 0 ? _b : null)) {
-        return () => { };
+        return Object.assign(() => { }, { shown: false });
     }
     hideEditorNotice();
     const element = document.createElement("div");
@@ -39,6 +41,21 @@ export const showEditorNotice = (anchor, message, options = {}) => {
         button.type = "button";
         button.className = "editor-notice-action";
         button.textContent = label;
+        button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            hideEditorNotice();
+            run();
+        });
+        element.appendChild(button);
+    }
+    if (options.help) {
+        const { label, run } = options.help;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "editor-notice-help";
+        button.innerHTML = HELP_CHEVRON;
+        button.setAttribute("aria-label", label);
+        button.title = label;
         button.addEventListener("click", (event) => {
             event.stopPropagation();
             hideEditorNotice();
@@ -67,8 +84,8 @@ export const showEditorNotice = (anchor, message, options = {}) => {
             hideEditorNotice();
     }, durationMs);
     current = entry;
-    return () => {
+    return Object.assign(() => {
         if (current === entry)
             hideEditorNotice();
-    };
+    }, { shown: true });
 };

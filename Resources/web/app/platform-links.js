@@ -11,6 +11,9 @@ export const tex64Url = (path, locale = "en") => {
     const localePrefix = locale && locale !== "en" && isLocalizablePath(clean) ? `/${locale}` : "";
     return `${TEX64_WEB_BASE_URL}${localePrefix}${clean}`;
 };
+// The help item on a save that did not finish (tex64-internal #135). The
+// docs pages are localized; the anchor is the item's id on the page.
+export const INTERRUPTED_SAVE_HELP_PATH = "/docs/troubleshooting#interrupted-save";
 export const TEX64_LINKS = {
     pricing: tex64Url("/pricing"),
     download: tex64Url("/download"),

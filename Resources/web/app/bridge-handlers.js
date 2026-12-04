@@ -79,7 +79,11 @@ export const initBridgeHandlers = (deps) => {
         deps.search.handleSearchUpdate(payload);
     };
     bridgeWindow.tex64OpenFileResult = (payload) => {
+        var _a;
         deps.editorSession.handleOpenFileResult(payload);
+        // after the tab is in place: the notice is for the file on screen
+        if (typeof (payload === null || payload === void 0 ? void 0 : payload.path) === "string" && !payload.error)
+            (_a = deps.onKeptCopies) === null || _a === void 0 ? void 0 : _a.call(deps, payload.path, payload.keptCopies);
     };
     bridgeWindow.tex64SaveResult = (payload) => {
         deps.editorSession.handleSaveResult(payload);

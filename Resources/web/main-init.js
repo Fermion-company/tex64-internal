@@ -68,6 +68,8 @@ import { resolveLivePreviewWorkspacePath } from "./app/live-preview-path.js";
 import { prepareRendererForQuit } from "./app/quit-preparation.js";
 import { describeSaveFailure, setupSaveStatusUi } from "./app/save-status-ui.js";
 import { showEditorNotice } from "./app/editor-notice.js";
+import { createKeptCopyNotices } from "./app/kept-copy-notice.js";
+import { INTERRUPTED_SAVE_HELP_PATH, tex64Url } from "./app/platform-links.js";
 export const initMain = () => {
     window.addEventListener("DOMContentLoaded", () => {
         var _a, _b, _c, _d, _e, _f, _g, _h, _j;
@@ -555,12 +557,32 @@ export const initMain = () => {
                 watch(model);
             api.onDidCreateModel(watch);
         };
-        const noteActiveFileForBuildIssues = () => {
+        // "The last save did not finish": a recovery file the host had to keep for
+        // the file (kept-copy-notice.ts). Show in Finder leads to what that save
+        // was writing, written out beside the file (project-file-writes.cjs).
+        const keptCopyNotices = createKeptCopyNotices({
+            activePath: () => { var _a, _b; return (_b = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveFilePath) === null || _a === void 0 ? void 0 : _a.call(editorSession)) !== null && _b !== void 0 ? _b : null; },
+            show: (path, copy) => showEditorNotice(null, uiText("The last save did not finish.", "前回の保存が完了していません。"), {
+                owner: "kept-copy",
+                durationMs: 10000,
+                action: {
+                    label: uiText("Show in Finder", "Finderで表示"),
+                    run: () => { postToNative({ type: "revealKeptCopy", path, copy }); },
+                },
+                help: {
+                    label: uiText("Help", "ヘルプ"),
+                    run: () => { postToNative({ type: "shell:openExternal", url: tex64Url(INTERRUPTED_SAVE_HELP_PATH, getUiLocale()) }, true); },
+                },
+            }).shown,
+        });
+        // The file on screen changed (each editor group's tab switch).
+        const noteActiveFile = () => {
             var _a;
             watchEditsForBuildIssues();
             const path = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveFilePath) === null || _a === void 0 ? void 0 : _a.call(editorSession);
             if (path && /\.tex$/i.test(path))
                 issuesProxy.documentShown(path, knownOwnerOf(path));
+            keptCopyNotices.shown(path);
         };
         // A failed Build: which documents read the file it typeset.
         const noteFailedBuild = (path) => {
@@ -610,7 +632,7 @@ export const initMain = () => {
             buildOps: {
                 updateSynctexButtonState: () => {
                     buildOps.updateSynctexButtonState();
-                    noteActiveFileForBuildIssues();
+                    noteActiveFile();
                 },
                 handleSaveFormatError: (error) => buildOps.handleSaveFormatError(error),
             },
@@ -1110,7 +1132,7 @@ export const initMain = () => {
             setEditorEmptyState: editorSession.setEditorGroupEmptyState,
             updateSynctexButtonState: () => {
                 buildOps.updateSynctexButtonState();
-                noteActiveFileForBuildIssues();
+                noteActiveFile();
             },
             getSplitViewEnabled: () => editorSession.getSplitViewEnabled(),
             setSplitViewEnabled: editorSession.setSplitViewEnabled,
@@ -1407,6 +1429,7 @@ export const initMain = () => {
             },
             bridgeWindow,
             postToNative: (payload, silent) => postToNative(payload, silent),
+            onKeptCopies: (path, copies) => keptCopyNotices.opened(path, copies),
             updateIssues: updateIssuesProxy,
             handleWorkspaceUpdate: (payload) => {
                 // The chat list belongs to the workspace root: it is fetched when the
