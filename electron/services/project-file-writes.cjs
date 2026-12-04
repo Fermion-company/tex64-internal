@@ -29,6 +29,9 @@ const QUIET_MS = 90_000;
 const UNKNOWN_OWNER_MS = 30_000;
 // A recovery file this old belongs to no save still in progress.
 const RECOVERY_STALE_MS = 10 * 60_000;
+// A recovery file is written once, in one go, when it is created. Changed
+// later than this after its start, it was changed by someone else.
+const RECOVERY_WRITE_MS = 60_000;
 const startedAt = Date.now() - process.uptime() * 1000;
 const processToken = randomUUID();
 const held = new AsyncLocalStorage();
@@ -476,7 +479,7 @@ async function writeRecovery(destination, original, previous, bytes) {
   const header = {
     pid: process.pid, startedAt, owner: processToken, name: path.basename(destination),
     ino: String(original.ino), birthtimeNs: String(original.birthtimeNs ?? 0n),
-    old: digest(previous), new: digest(bytes),
+    old: digest(previous), new: digest(bytes), createdAt: Date.now(),
   };
   const contents = Buffer.concat([RECOVERY_MAGIC, Buffer.from(`${JSON.stringify(header)}\n`), previous, bytes]);
   const { temporary, staged } = await openInPlaceStage(path.dirname(destination), original.dev, "recovery");
@@ -622,7 +625,21 @@ async function recoveryCandidates(destination, device) {
   return found.filter((file) => !activeRecoveries.has(file));
 }
 
-// The header alone, so that a kept file for another inode costs one small read.
+// Whether the file has not been changed since the write that created it.
+const writtenAtOnce = (header, mtimeMs) =>
+  Number.isFinite(header?.createdAt) && Math.abs(mtimeMs - header.createdAt) <= RECOVERY_WRITE_MS;
+
+// What is under a recovery file's name, from its first lines, so that a kept
+// file for another inode costs one small read. TeX64 writes a recovery file
+// whole and syncs it before touching the file it protects, and never changes
+// it afterwards. The file is one of:
+// - complete: `header` and `offset` are set (its copies are checked on use);
+// - `unfinished`: what is left of one never finished (empty, cut within its
+//   first lines, or cut within moments of being started). Nothing was written
+//   with it, and it holds nothing else;
+// - anything else: someone has changed it since (a person who opened it to
+//   take their text out, say). It is theirs: never used, never removed
+//   (tex64-internal #135).
 async function readRecoveryHeader(file) {
   let handle;
   try {
@@ -633,11 +650,20 @@ async function readRecoveryHeader(file) {
   try {
     const stat = await handle.stat({ bigint: true });
     if (!stat.isFile()) return null;
-    const recovery = { file, dev: stat.dev, size: Number(stat.size), mtimeMs: Number(stat.mtimeMs) };
+    const recovery = { file, dev: stat.dev, size: Number(stat.size), mtimeMs: Number(stat.mtimeMs), unfinished: false };
     const { buffer, bytesRead } = await handle.read(Buffer.alloc(64 * 1024), 0, 64 * 1024, 0);
     const start = buffer.subarray(0, bytesRead);
+    if (start.length < RECOVERY_MAGIC.length) {
+      recovery.unfinished = bytesRead === recovery.size && RECOVERY_MAGIC.subarray(0, start.length).equals(start);
+      return recovery;
+    }
+    if (!start.subarray(0, RECOVERY_MAGIC.length).equals(RECOVERY_MAGIC)) return recovery;
     const end = start.indexOf(0x0a, RECOVERY_MAGIC.length);
-    if (!start.subarray(0, RECOVERY_MAGIC.length).equals(RECOVERY_MAGIC) || end < 0) return recovery;
+    if (end < 0) {
+      // cut within the header line: it holds nothing but that line's start
+      recovery.unfinished = bytesRead === recovery.size;
+      return recovery;
+    }
     let header;
     try {
       header = JSON.parse(start.subarray(RECOVERY_MAGIC.length, end).toString("utf8"));
@@ -647,9 +673,14 @@ async function readRecoveryHeader(file) {
     const sizes = [header?.old?.size, header?.new?.size];
     if (!Number.isInteger(header?.pid) || !Number.isFinite(header.startedAt) || typeof header.owner !== "string" ||
         typeof header.ino !== "string" || typeof header.birthtimeNs !== "string" ||
-        !sizes.every((size) => Number.isSafeInteger(size) && size >= 0) ||
-        end + 1 + sizes[0] + sizes[1] !== recovery.size) return recovery;
-    return Object.assign(recovery, { header, offset: end + 1 });
+        !sizes.every((size) => Number.isSafeInteger(size) && size >= 0)) return recovery;
+    const expected = end + 1 + sizes[0] + sizes[1];
+    if (expected !== recovery.size) {
+      recovery.unfinished = recovery.size < expected && writtenAtOnce(header, recovery.mtimeMs);
+      if (recovery.unfinished) recovery.owner = header;
+      return recovery;
+    }
+    return Object.assign(recovery, { header, owner: header, offset: end + 1 });
   } finally {
     await handle.close();
   }
@@ -658,14 +689,14 @@ async function readRecoveryHeader(file) {
 // Whether nobody can still be writing with this recovery file.
 async function recoverySettled(recovery, ownership) {
   if (Date.now() - recovery.mtimeMs > RECOVERY_STALE_MS) return true;
-  const { header } = recovery;
-  if (!header) {
-    // Never completed: the owner's pid is in the name.
+  const { owner } = recovery;
+  if (!owner) {
+    // Not even its header was written: the owner's pid is in the name.
     const pid = Number(RECOVERY_NAME.exec(path.basename(recovery.file))?.[1]);
     return pid === process.pid || !(ownership.isAlive ?? pidAlive)(pid);
   }
-  if (header.owner === processToken) return true;
-  return ownerGone({ pid: header.pid, startedAt: header.startedAt, token: header.owner },
+  if (owner.owner === processToken) return true;
+  return ownerGone({ pid: owner.pid, startedAt: owner.startedAt, token: owner.owner },
     { file: recovery.file, mtimeMs: recovery.mtimeMs }, ownership, WAIT_MS);
 }
 
@@ -684,6 +715,7 @@ function interruptedMix(current, previous, proposed) {
 
 // Settles one leftover recovery file of `destination` (whose lock is held):
 // - never finished (its inode was not touched yet): removed;
+// - itself changed since it was written (readRecoveryHeader): left alone;
 // - the file holds the complete old or new version: removed;
 // - the file holds an interrupted mix: the old version is written back first;
 // - the file was since changed by someone else: kept, and settled again at
@@ -696,7 +728,7 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   const recovery = await readRecoveryHeader(recoveryFile);
   if (!recovery) return;
   if (!recovery.header) {
-    if (await recoverySettled(recovery, ownership)) await removeStage(recoveryFile);
+    if (recovery.unfinished && await recoverySettled(recovery, ownership)) await removeStage(recoveryFile);
     return;
   }
   const { header } = recovery;
@@ -712,8 +744,10 @@ async function settleRecovery(recoveryFile, destination, ownership) {
   const previous = contents.subarray(recovery.offset, recovery.offset + header.old.size);
   const proposed = contents.subarray(recovery.offset + header.old.size);
   if (!matches(previous, header.old) || !matches(proposed, header.new)) {
-    // Synced before any write: an incomplete copy means nothing was written.
-    await removeStage(recoveryFile);
+    // Synced before any write: an incomplete copy (zero-filled by a power
+    // loss) means nothing was written. One changed since it was written is
+    // someone's own file.
+    if (writtenAtOnce(header, recovery.mtimeMs)) await removeStage(recoveryFile);
     return;
   }
   const reader = await openOriginal(destination, named, constants.O_RDONLY);

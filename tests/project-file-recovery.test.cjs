@@ -4,7 +4,7 @@
 // the OS cannot identify, and exclusive creation without hard links.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { execFileSync, fork } = require("node:child_process");
+const { execFileSync, fork, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { once } = require("node:events");
 const fs = require("node:fs");
@@ -209,6 +209,76 @@ if (process.argv[2] === "crash-child") {
     await replace("new\n");
     assert.equal(await f.workspace.readFile("doc.tex"), "new\n");
     assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  // A save killed in place, then the file rewritten by another editor: the
+  // recovery file is kept, holding the only copies of both versions.
+  const undecided = async (f) => {
+    const doc = path.join(f.root, "doc.tex");
+    await fsp.writeFile(doc, "old version with a long tail\n".repeat(20));
+    await fsp.link(doc, path.join(f.base, "alias.tex"));
+    assert.equal(await interrupt({ file: doc, content: "the text being saved\n", locks: f.locks, name: "truncate", mode: "before" }), null);
+    await fsp.writeFile(doc, "written by another editor\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "written by another editor\n");
+    const [copy] = await leftovers(f.root);
+    assert.match(copy ?? "", /^\.tex64-recovery\./);
+    return { doc, copy, file: path.join(f.root, copy) };
+  };
+
+  for (const [label, edit] of [
+    ["adds a line to it", (raw) => `${raw}my note\n`],
+    ["takes out its first two lines", (raw) => raw.split("\n").slice(2).join("\n")],
+    ["keeps its first two lines and the saved text only", (raw) => {
+      const [magic, header] = raw.split("\n");
+      return `${magic}\n${header}\n${raw.slice(raw.length - JSON.parse(header).new.size)}`;
+    }],
+    ["changes one letter", (raw) => `${raw.slice(0, -2)}X\n`],
+  ]) {
+    test(`a recovery file the person opened and saved in TeX64 is theirs and stays (#135): ${label}`, { timeout: 30_000 }, async (t) => {
+      const f = await sandbox(t);
+      const { copy, file } = await undecided(f);
+      const edited = edit(await fsp.readFile(file, "utf8"));
+      await f.workspace.writeFile(copy, edited);
+      // saved some minutes after the interrupted save, as a person would
+      const later = new Date(Date.now() + 5 * 60_000);
+      await fsp.utimes(file, later, later);
+      assert.equal(await f.workspace.readFile("doc.tex"), "written by another editor\n");
+      await f.workspace.writeFile("doc.tex", "next\n");
+      assert.equal(await f.workspace.readFile("doc.tex"), "next\n");
+      assert.deepEqual(await leftovers(f.root), [copy]);
+      assert.equal(await fsp.readFile(file, "utf8"), edited);
+    });
+  }
+
+  test("what is left of a recovery file never finished is removed; one changed since it was written is kept (#135)", async (t) => {
+    const f = await sandbox(t);
+    await fsp.writeFile(path.join(f.root, "doc.tex"), "text\n");
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const magic = "TEX64-RECOVERY 1\n";
+    const digest = (text) => ({ size: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") });
+    const header = (fields) => `${JSON.stringify({
+      pid: dead, startedAt: Date.now() - 60_000, owner: "an ended process", name: "doc.tex", ino: "1", birthtimeNs: "0",
+      old: digest("old text\n"), new: digest("new text\n"), ...fields,
+    })}\n`;
+    const files = {
+      empty: "",
+      "cut in its first line": "TEX64-RECOV",
+      "cut in its header": `${magic}{"pid":${dead},"star`,
+      "cut moments after it was started": `${magic}${header({ createdAt: Date.now() })}old t`,
+      "zero-filled moments after it was started": `${magic}${header({ createdAt: Date.now() })}${"\0".repeat(18)}`,
+      "cut, but written to ten minutes after it was started": `${magic}${header({ createdAt: Date.now() - 10 * 60_000 })}old t`,
+      "cut, from a version that did not record its start": `${magic}${header({})}old t`,
+      "without its first lines": "old text\nnew text\n",
+    };
+    const names = new Map(Object.keys(files).map((label, i) =>
+      [label, `.tex64-recovery.tmp-${dead}-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4be${i.toString(16)}`]));
+    for (const [label, contents] of Object.entries(files)) await fsp.writeFile(path.join(f.root, names.get(label)), contents);
+    await f.workspace.readFile("doc.tex");
+    assert.deepEqual((await leftovers(f.root)).sort(), [
+      names.get("cut, but written to ten minutes after it was started"),
+      names.get("cut, from a version that did not record its start"),
+      names.get("without its first lines"),
+    ].sort());
   });
 
   const fileHandlers = (workspace, replies) => {
