@@ -36,7 +36,7 @@ const harness = ({ active = "main.tex", accept = true } = {}) => {
   return { notices, shown, screen };
 };
 
-test("a copy kept for the file on screen is told once", () => {
+test("a copy kept for the file on screen is told when the file is opened", () => {
   const { notices, shown } = harness();
   notices.opened("main.tex", [COPY]);
   assert.deepEqual(shown, [["main.tex", COPY]]);
@@ -56,19 +56,30 @@ test("opening files with nothing kept says nothing", () => {
   assert.deepEqual(shown, []);
 });
 
-test("the same copy is not told twice in one launch, however often the file is opened or shown", () => {
+test("while the file stays open it is told once, however often it comes back on screen", () => {
   const { notices, shown, screen } = harness();
   notices.opened("main.tex", [COPY]);
-  notices.opened("main.tex", [COPY]);
-  screen.active = "chapter.tex";
-  notices.shown("chapter.tex");
-  screen.active = "main.tex";
-  notices.shown("main.tex");
-  notices.opened("main.tex", [COPY]);
+  for (let i = 0; i < 3; i++) {
+    screen.active = "chapter.tex";
+    notices.shown("chapter.tex");
+    screen.active = "main.tex";
+    notices.shown("main.tex");
+  }
   assert.deepEqual(shown, [["main.tex", COPY]]);
-  // a copy kept later in the same launch is new
+});
+
+test("each opening tells it again until Show in Finder is pressed; then not again this launch", () => {
+  const { notices, shown } = harness();
+  notices.opened("main.tex", [COPY]);
+  notices.opened("main.tex", [COPY]);
+  assert.deepEqual(shown, [["main.tex", COPY], ["main.tex", COPY]]);
+  notices.revealed(COPY);
+  notices.opened("main.tex", [COPY]);
+  notices.shown("main.tex");
+  assert.equal(shown.length, 2);
+  // a copy kept later for the same file is new
   notices.opened("main.tex", [COPY, OTHER_COPY]);
-  assert.deepEqual(shown, [["main.tex", COPY], ["main.tex", OTHER_COPY]]);
+  assert.deepEqual(shown.at(-1), ["main.tex", OTHER_COPY]);
 });
 
 test("a file opened behind another tab waits until it is the one on screen", () => {
@@ -83,12 +94,16 @@ test("a file opened behind another tab waits until it is the one on screen", () 
   assert.deepEqual(shown, [["main.tex", COPY]]);
 });
 
-test("a copy that settled before its file came on screen is not told", () => {
+test("a copy that settled, or was shown in Finder, before its file came on screen is not told", () => {
   const { notices, shown, screen } = harness({ active: "chapter.tex" });
   notices.opened("main.tex", [COPY]);
   notices.opened("main.tex", []);
-  screen.active = "main.tex";
-  notices.shown("main.tex");
+  notices.opened("refs.bib", [OTHER_COPY]);
+  notices.revealed(OTHER_COPY);
+  for (const path of ["main.tex", "refs.bib"]) {
+    screen.active = path;
+    notices.shown(path);
+  }
   assert.deepEqual(shown, []);
 });
 

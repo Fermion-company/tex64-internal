@@ -619,7 +619,10 @@ export const initMain = () => {
       durationMs: 10000,
       action: {
         label: uiText("Show in Finder", "Finderで表示"),
-        run: () => { postToNative({ type: "revealKeptCopy", path, copy }); },
+        run: () => {
+          keptCopyNotices.revealed(copy);
+          postToNative({ type: "revealKeptCopy", path, copy });
+        },
       },
       help: {
         label: uiText("Help", "ヘルプ"),
