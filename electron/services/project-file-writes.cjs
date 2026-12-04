@@ -15,6 +15,7 @@ const {
 } = require("./app-storage.cjs");
 const { canonicalPath } = require("./file-identity.cjs");
 const { pidAlive, processStartTimeAsync } = require("./workspace-window-lock.cjs");
+const { recoveredFileNames } = require("./recovered-file-names.cjs");
 
 const WAIT_MS = 750;
 const START_TOLERANCE_MS = 5_000;
@@ -809,21 +810,9 @@ async function recoverProjectFile(filename, options = {}) {
   }
 }
 
-// Where the text a save that never finished was writing is put for a person:
-// beside the file, as "<name>.recovered<ext>", then "<name>.recovered-2<ext>"
-// and on for names other files have taken. The extension stays last, so the
-// file opens the way the original does. `paths` is the platform's path module.
-function recoveredFileNames(filename, paths = path) {
-  const directory = paths.dirname(filename);
-  const base = paths.basename(filename);
-  const ext = paths.extname(base);
-  const stem = ext ? base.slice(0, -ext.length) : base;
-  return Array.from({ length: 20 }, (_, i) => paths.join(directory, `${stem}.recovered${i ? `-${i + 1}` : ""}${ext}`));
-}
-
 // The text a save that never finished was writing, kept in `copyName` (one of
 // the recovery files recoverProjectFile kept for `filename`), as a file of its
-// own beside it (recoveredFileNames) that a person can open. It never touches
+// own beside it (recovered-file-names.cjs) that a person can open. It never touches
 // `filename` or the recovery file, which settles as before, and never
 // replaces a file; what it writes is the person's and is never removed.
 // Returns the file to show: the one written, or one that already holds exactly

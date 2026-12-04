@@ -6,6 +6,7 @@ const path = require("path");
 const {
   withProjectFileWrites, writeProjectFile, recoverProjectFile, extractKeptCopy, isStagingName,
 } = require("./project-file-writes.cjs");
+const { isRecoveredFileName } = require("./recovered-file-names.cjs");
 
 const IGNORED_DIRECTORIES = new Set([
   ".git",
@@ -702,7 +703,8 @@ class WorkspaceManager {
     const candidates = [];
     await this.walkEntries({
       onFile: async (relativePath, absolutePath) => {
-        if (path.extname(absolutePath).toLowerCase() !== ".tex") {
+        // (a copy written out for a person is never the main file on its own)
+        if (path.extname(absolutePath).toLowerCase() !== ".tex" || isRecoveredFileName(absolutePath)) {
           return;
         }
         const content = await readUtf8File(absolutePath).catch(() => null);

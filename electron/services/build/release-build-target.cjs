@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("node:path");
+const { isRecoveredFileName } = require("../recovered-file-names.cjs");
 
 // The v0.1.32 chooser is the fallback for Build. Keep its file order,
 // parsing and root precedence independent of navigation's include graph.
@@ -73,11 +74,13 @@ const resolveBuildTarget = async (workspace, requestedPath, options = {}) => {
   const rootIsManual = rootInfo?.source === "manual";
   current();
   // Every standalone document in the workspace (has \documentclass and
-  // \begin{document}), for the cases where nothing names the target.
+  // \begin{document}), for the cases where nothing names the target. A copy
+  // written out for a person ("main.recovered.tex") is built only when it is
+  // the file asked for.
   const standaloneDocuments = async () => {
     const found = [];
     for (const candidate of await workspace.listFiles()) {
-      if (!/\.tex$/i.test(candidate)) continue;
+      if (!/\.tex$/i.test(candidate) || isRecoveredFileName(candidate)) continue;
       if (isStandaloneDocument(await read(candidate))) found.push(candidate);
     }
     return found;
