@@ -10,7 +10,8 @@ export type EditorNoticeOptions = {
   owner?: string;
   action?: { label: string; run: () => void };
   // A small ▸ at the end that opens the help on this (in the browser); its
-  // label is the button's accessible name and tooltip.
+  // label is the button's accessible name and tooltip. The notice stays, and
+  // its time starts again, so the action can be taken after reading the help.
   help?: { label: string; run: () => void };
   durationMs?: number;
 };
@@ -57,7 +58,15 @@ export const showEditorNotice = (
     return Object.assign(() => {}, { shown: false });
   }
   hideEditorNotice();
+  const durationMs = options.durationMs ?? (tone === "error" || options.action ? 7000 : 4000);
   const element = document.createElement("div");
+  const entry = { element, timer: null as number | null, owner: options.owner ?? null, tone };
+  const startTimer = () => {
+    if (entry.timer !== null) window.clearTimeout(entry.timer);
+    entry.timer = window.setTimeout(() => {
+      if (current === entry) hideEditorNotice();
+    }, durationMs);
+  };
   element.className = `editor-notice is-${tone}`;
   element.setAttribute("role", tone === "error" ? "alert" : "status");
   const text = document.createElement("span");
@@ -87,7 +96,7 @@ export const showEditorNotice = (
     button.title = label;
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      hideEditorNotice();
+      if (current === entry) startTimer();
       run();
     });
     element.appendChild(button);
@@ -105,11 +114,7 @@ export const showEditorNotice = (
     element.style.right = "16px";
     element.style.top = "52px";
   }
-  const durationMs = options.durationMs ?? (tone === "error" || options.action ? 7000 : 4000);
-  const entry = { element, timer: null as number | null, owner: options.owner ?? null, tone };
-  entry.timer = window.setTimeout(() => {
-    if (current === entry) hideEditorNotice();
-  }, durationMs);
+  startTimer();
   current = entry;
   return Object.assign(() => {
     if (current === entry) hideEditorNotice();
