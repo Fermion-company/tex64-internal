@@ -10,6 +10,10 @@ const { readFileUpTo } = require("../../services/bounded-file-read.cjs");
 const path = require("path");
 const { canonicalPath, fileIdentity, relativeIdentity } = require("../../services/file-identity.cjs");
 
+// How long "Show in Finder" for a recovery file waits for another process's
+// save of the same file (handleRevealKeptCopy).
+const REVEAL_KEPT_COPY_WAIT_MS = 15_000;
+
 const createWorkspaceFileHandlers = (ctx) => {
   const {
     fs,
@@ -1041,14 +1045,25 @@ const createWorkspaceFileHandlers = (ctx) => {
   // when that cannot be cut out exactly (project-file-writes.cjs
   // extractKeptCopy). Once that recovery file has settled, the original. The
   // message names only the open file and a recovery file name; what is shown
-  // is a path the host found itself.
+  // is a path the host found itself. Another TeX64 process saving the file
+  // at that moment keeps its lock: the press waits for that save to end.
   const handleRevealKeptCopy = async (relativePath, copyName) => {
     const rootPath = ensureWorkspace();
     if (!rootPath || typeof relativePath !== "string" || typeof copyName !== "string") return;
     const identity = requestIdentity();
     try {
-      const shown = await workspace.extractKeptCopy(relativePath, copyName) ??
-        await fs.promises.stat(workspace.resolvePath(relativePath)).then(() => workspace.resolvePath(relativePath), () => null);
+      const waitUntil = performance.now() + REVEAL_KEPT_COPY_WAIT_MS;
+      let shown;
+      for (;;) {
+        try {
+          shown = await workspace.extractKeptCopy(relativePath, copyName) ??
+            await fs.promises.stat(workspace.resolvePath(relativePath)).then(() => workspace.resolvePath(relativePath), () => null);
+          break;
+        } catch (error) {
+          if (error?.code !== "FILE_WRITE_BUSY" || performance.now() >= waitUntil || !workspaceRequestIsCurrent(rootPath, identity)) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
       if (!shown || !workspaceRequestIsCurrent(rootPath, identity)) return;
       if (process.env.TEX64_E2E === "1") {
         sendToRenderer("e2e:externalAction", { kind: "revealInFinder", path: shown });

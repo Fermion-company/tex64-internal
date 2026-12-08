@@ -13,13 +13,21 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
-  writeProjectFile, isStagingName, ownerGone,
+  writeProjectFile, withProjectFileWrites, isStagingName, ownerGone,
 } = require("../electron/services/project-file-writes.cjs");
 
 const mac = process.platform === "darwin";
 const uuid = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
 
-if (process.argv[2] === "crash-child") {
+if (process.argv[2] === "hold-child") {
+  // Holds one file's write lock, as another TeX64 process saving it does,
+  // until it is told to let go.
+  const { file, locks } = JSON.parse(process.argv[3]);
+  withProjectFileWrites([file], () => new Promise((resolve) => {
+    process.on("message", (message) => { if (message === "release") resolve(); });
+    process.send({ held: true });
+  }), { directory: () => locks }).then(() => process.disconnect());
+} else if (process.argv[2] === "crash-child") {
   // Saves one file and kills itself (SIGKILL: no cleanup runs) at the chosen
   // file-system step: before it, after it, or halfway through a write.
   const { file, content, locks, step, name, mode } = JSON.parse(process.argv[3]);
@@ -386,6 +394,34 @@ if (process.argv[2] === "crash-child") {
     t.mock.method(console, "warn", () => {});
     await handlers.handleRevealKeptCopy("../outside.tex", copy);
     assert.equal(shown.length, 3);
+  });
+
+  test("Show in Finder pressed while another process is saving the file waits for that save (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy, file } = await undecided(f);
+    const raw = await fsp.readFile(file);
+    const shown = [];
+    const handlers = fileHandlers(f.workspace, [], shown);
+    const holder = fork(__filename, ["hold-child", JSON.stringify({ file: doc, locks: f.locks })], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    t.after(() => { holder.kill("SIGKILL"); });
+    await once(holder, "message");
+    const locksNow = async () => Promise.all((await fsp.readdir(f.locks)).filter((name) => name.endsWith(".lock")).sort()
+      .map(async (name) => [name, await fsp.readFile(path.join(f.locks, name), "utf8")]));
+    const held = await locksNow();
+    assert.ok(held.some(([, record]) => JSON.parse(record).pid === holder.pid));
+    const pressed = handlers.handleRevealKeptCopy("doc.tex", copy);
+    // longer than one wait for the lock
+    await delay(2_000);
+    assert.deepEqual(shown, [], "nothing is shown while the other save holds the file");
+    assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+    assert.deepEqual(await locksNow(), held, "the other process keeps its lock");
+    holder.send("release");
+    await once(holder, "exit");
+    await pressed;
+    assert.deepEqual(shown, [path.join(f.root, "doc.recovered.tex")]);
+    assert.equal(await fsp.readFile(shown[0], "utf8"), "the text being saved\n");
+    assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n");
+    assert.deepEqual(await fsp.readFile(file), raw);
   });
 
   test("names for the text of an interrupted save keep the extension last, on both kinds of path (#135)", () => {
