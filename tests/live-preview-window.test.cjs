@@ -245,6 +245,35 @@ test("past the limit the engine is given the chapter in front, and keeps it whil
   }
 });
 
+test("past the limit a keystroke in a file the live chapter reads reaches the engine, and one in an emptied chapter does not", async () => {
+  const dir = project();
+  try {
+    fs.writeFileSync(path.join(dir, "book.pdf"), "%PDF-1.5 stand-in");
+    const hollow = (request) => ({
+      unitPath: path.join(dir, "tex", "two.tex"), rootText: request.rootText,
+      overlays: new Map([[path.join(dir, "tex", "one.tex"), "\\seed\n"], [path.join(dir, "tex", "three.tex"), ""]]),
+    });
+    const { service, opened, edits } = windowedService(dir, { plan: hollow });
+    // the caret is in a section file of chapter two
+    await service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two/section.tex", buffers: [], fresh: true, sync: 7 });
+    service.rememberOpenedSnapshot(opened[0], 1);
+    const type = (file) => service.edit({ sync: 7, edits: [{ path: file, changes: [{ offset: 3, length: 0, text: "x" }] }] });
+    assert.equal((await type("tex/two/section.tex")).ok, true);
+    assert.deepEqual(edits.at(-1).edits, [{ file: path.join(dir, "tex", "two", "section.tex"), start: 3, end: 3, text: "x" }],
+      "a file the chapter reads is typed into as the chapter's own file is");
+    await type("tex/two.tex");
+    assert.deepEqual(edits.at(-1).edits, [{ file: path.join(dir, "tex", "two.tex"), start: 3, end: 3, text: "x" }]);
+    assert.equal(edits.length, 2);
+    // the engine holds other text for an emptied chapter: ranges into it are not its ranges
+    assert.deepEqual(await type("tex/three.tex"), { ok: true });
+    assert.deepEqual(await service.edit({ sync: 7, edits: [{ path: "tex/one.tex", closed: true }] }), { ok: true });
+    assert.equal(edits.length, 2);
+    service.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a long document that cannot be windowed, or is not ready yet, stays on its Build paper", async () => {
   const dir = project();
   try {
