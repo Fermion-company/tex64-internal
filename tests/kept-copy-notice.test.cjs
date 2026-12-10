@@ -132,8 +132,8 @@ test("the notice names the file, without its folders, before the sentence", () =
 });
 
 test("the ▸ opens the help item in the reader's language", () => {
-  assert.equal(tex64Url(INTERRUPTED_SAVE_HELP_PATH, "en"), "https://tex64.com/docs/troubleshooting#interrupted-save");
-  assert.equal(tex64Url(INTERRUPTED_SAVE_HELP_PATH, "ja"), "https://tex64.com/ja/docs/troubleshooting#interrupted-save");
+  assert.equal(tex64Url(INTERRUPTED_SAVE_HELP_PATH, "en"), "https://tex64.com/docs/faq#interrupted-save");
+  assert.equal(tex64Url(INTERRUPTED_SAVE_HELP_PATH, "ja"), "https://tex64.com/ja/docs/faq#interrupted-save");
 });
 
 test("the ▸ leaves the notice up and starts its time again; Show in Finder closes it", async (t) => {
