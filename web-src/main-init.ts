@@ -79,7 +79,7 @@ import { prepareRendererForQuit } from "./app/quit-preparation.js";
 import { describeSaveFailure, setupSaveStatusUi } from "./app/save-status-ui.js";
 import { showEditorNotice } from "./app/editor-notice.js";
 import { revealInFileManagerLabel } from "./app/file-manager-label.js";
-import { createKeptCopyNotices } from "./app/kept-copy-notice.js";
+import { createKeptCopyNotices, keptCopyNoticeText } from "./app/kept-copy-notice.js";
 import { INTERRUPTED_SAVE_HELP_PATH, tex64Url } from "./app/platform-links.js";
 import type {
   BlockContext,
@@ -616,7 +616,7 @@ export const initMain = () => {
   // (project-file-writes.cjs).
   const keptCopyNotices = createKeptCopyNotices({
     activePath: () => editorSession?.getActiveFilePath?.() ?? null,
-    show: (path, copy) => showEditorNotice(null, uiText("The last save did not finish.", "前回の保存が完了していません。"), {
+    show: (path, copy) => showEditorNotice(null, keptCopyNoticeText(path, uiText("The last save did not finish.", "前回の保存が完了していません。")), {
       owner: "kept-copy",
       durationMs: 10000,
       action: {

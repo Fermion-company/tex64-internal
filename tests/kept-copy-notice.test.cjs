@@ -1,7 +1,7 @@
 "use strict";
 // "The last save did not finish" (tex64-internal #135): when the editor says
-// so (web-src/app/kept-copy-notice.ts), what its buttons do to it
-// (web-src/app/editor-notice.ts), and where its ▸ leads.
+// so and of which file (web-src/app/kept-copy-notice.ts), what its buttons do
+// to it (web-src/app/editor-notice.ts), and where its ▸ leads.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,7 +16,7 @@ const load = (file) => {
   new Function("exports", transpile(file))(exported);
   return exported;
 };
-const { createKeptCopyNotices } = load("../web-src/app/kept-copy-notice.ts");
+const { createKeptCopyNotices, keptCopyNoticeText } = load("../web-src/app/kept-copy-notice.ts");
 const { INTERRUPTED_SAVE_HELP_PATH, tex64Url } = load("../web-src/app/platform-links.ts");
 
 const COPY = ".tex64-recovery.tmp-41-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
@@ -114,6 +114,21 @@ test("a notice that could not be put up is tried again", () => {
   screen.accept = true;
   notices.shown("main.tex");
   assert.deepEqual(shown, [["main.tex", COPY]]);
+});
+
+test("the notice names the file, without its folders, before the sentence", () => {
+  const sentence = "The last save did not finish.";
+  assert.equal(keptCopyNoticeText("main.tex", sentence), "main.tex: The last save did not finish.");
+  assert.equal(keptCopyNoticeText("chapters/intro.tex", sentence), "intro.tex: The last save did not finish.");
+  assert.equal(keptCopyNoticeText("chapters\\intro.tex", sentence), "intro.tex: The last save did not finish.");
+  // the sentence arrives in the reader's language and is kept as it is
+  assert.equal(keptCopyNoticeText("図/本文.tex", "前回の保存が完了していません。"), "本文.tex: 前回の保存が完了していません。");
+  assert.equal(keptCopyNoticeText("", sentence), sentence);
+  // and that is what the editor puts up
+  assert.match(
+    fs.readFileSync(require.resolve("../web-src/main-init.ts"), "utf8"),
+    /showEditorNotice\(null, keptCopyNoticeText\(path, uiText\("The last save did not finish\."/,
+  );
 });
 
 test("the ▸ opens the help item in the reader's language", () => {
