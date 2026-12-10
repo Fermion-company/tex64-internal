@@ -68,7 +68,8 @@ import { resolveLivePreviewWorkspacePath } from "./app/live-preview-path.js";
 import { prepareRendererForQuit } from "./app/quit-preparation.js";
 import { describeSaveFailure, setupSaveStatusUi } from "./app/save-status-ui.js";
 import { showEditorNotice } from "./app/editor-notice.js";
-import { createKeptCopyNotices } from "./app/kept-copy-notice.js";
+import { revealInFileManagerLabel } from "./app/file-manager-label.js";
+import { createKeptCopyNotices, keptCopyNoticeText } from "./app/kept-copy-notice.js";
 import { INTERRUPTED_SAVE_HELP_PATH, tex64Url } from "./app/platform-links.js";
 export const initMain = () => {
     window.addEventListener("DOMContentLoaded", () => {
@@ -558,15 +559,16 @@ export const initMain = () => {
             api.onDidCreateModel(watch);
         };
         // "The last save did not finish": a recovery file the host had to keep for
-        // the file (kept-copy-notice.ts). Show in Finder leads to what that save
-        // was writing, written out beside the file (project-file-writes.cjs).
+        // the file (kept-copy-notice.ts). Show in Finder (in File Explorer on
+        // Windows) leads to what that save was writing, written out beside the file
+        // (project-file-writes.cjs).
         const keptCopyNotices = createKeptCopyNotices({
             activePath: () => { var _a, _b; return (_b = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveFilePath) === null || _a === void 0 ? void 0 : _a.call(editorSession)) !== null && _b !== void 0 ? _b : null; },
-            show: (path, copy) => showEditorNotice(null, uiText("The last save did not finish.", "前回の保存が完了していません。"), {
+            show: (path, copy) => showEditorNotice(null, keptCopyNoticeText(path, uiText("The last save did not finish.", "前回の保存が完了していません。")), {
                 owner: "kept-copy",
                 durationMs: 10000,
                 action: {
-                    label: uiText("Show in Finder", "Finderで表示"),
+                    label: revealInFileManagerLabel(),
                     run: () => {
                         keptCopyNotices.revealed(copy);
                         postToNative({ type: "revealKeptCopy", path, copy });

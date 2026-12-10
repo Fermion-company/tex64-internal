@@ -5,6 +5,14 @@
 // behind another tab waits until it is shown. It stops saying so for a copy
 // once "Show in Finder" was pressed for it, until the next launch. Opening a
 // file with nothing kept says nothing.
+// What the notice says of `path`: the file's name, without its folders, before
+// the sentence. The notice stays up while another file comes on screen, and
+// without the name it reads as being about that one. `sentence` is "The last
+// save did not finish." in the reader's language.
+export const keptCopyNoticeText = (path, sentence) => {
+    const name = path.split(/[\\/]/).pop() || path;
+    return name ? `${name}: ${sentence}` : sentence;
+};
 export const createKeptCopyNotices = (deps) => {
     // the copies "Show in Finder" was pressed for, this launch
     const revealed = new Set();
