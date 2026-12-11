@@ -3,8 +3,9 @@
 // was writing (project-file-writes.cjs). Each time such a file is opened, the
 // editor says so once, while the file is the one on screen; a file opened
 // behind another tab waits until it is shown. It stops saying so for a copy
-// once "Show in Finder" was pressed for it, until the next launch. Opening a
-// file with nothing kept says nothing.
+// once "Show in Finder" was pressed for it, until the next launch: by then
+// the host has removed a copy whose text it could write out, and one it could
+// not is told of again. Opening a file with nothing kept says nothing.
 // What the notice says of `path`: the file's name, without its folders, before
 // the sentence. The notice stays up while another file comes on screen, and
 // without the name it reads as being about that one. `sentence` is "The last
