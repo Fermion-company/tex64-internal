@@ -223,8 +223,10 @@ class TdomEngineService {
     this.syncId = 0;
     // Pushes and edits that are still to reach the stream, in call order.
     this.streamOps = 0;
-    // A window's live chapter: of a windowed document, only its edits are ranges.
-    this.windowUnit = null;
+    // The chapters a window hands the engine emptied. The engine's text of
+    // those files is not the editor's, so the editor's ranges into them are
+    // not sent; every other file of a windowed document is typed into as usual.
+    this.windowHollow = null;
     this.onEngineExit = options.onEngineExit || null;
     // Exact queued snapshot objects only. A source/hash key could outlive its
     // original push and incorrectly acknowledge a later identical root after
@@ -1073,7 +1075,7 @@ class TdomEngineService {
     this.lastSessionKey = null;
     this.diskRoot = null;
     this.stream = null;
-    this.windowUnit = null;
+    this.windowHollow = null;
   }
 
   handleEnd(proc, error) {
@@ -1242,7 +1244,7 @@ class TdomEngineService {
           ...(window?.pending ? { pending: true } : {}) };
       }
       this.windowedPath = window ? normalizedPath : null;
-      this.windowUnit = window?.unitPath ?? null;
+      this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
       this.windowOuter = window?.outer ?? null;
       this.pageLimited = false;
       const requiresOpenNow = this.needsOpen(snapshot);
@@ -1415,8 +1417,10 @@ class TdomEngineService {
       if (!isRoot && !projectRoot) continue;
       if (this.windowedPath) {
         // The window rewrites the root and empties every chapter but one.
+        // What the live chapter reads (a section file it \inputs) is the
+        // same text in the engine as in the editor.
         if (isRoot) return failed();
-        if (file !== this.windowUnit) continue;
+        if (this.windowHollow?.has(file)) continue;
       }
       const target = isRoot ? {} : { file };
       if (item.closed === true) {
