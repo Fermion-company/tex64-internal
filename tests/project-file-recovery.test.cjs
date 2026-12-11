@@ -322,23 +322,64 @@ if (process.argv[2] === "hold-child") {
     assert.deepEqual(await leftovers(f.root), []);
   });
 
-  test("the text an interrupted save was writing is put beside the file, never over anything, and stays (#135)", { timeout: 30_000 }, async (t) => {
+  test("the text an interrupted save was writing is put beside the file, never over anything, and stays; its recovery file then goes (#135)", { timeout: 30_000 }, async (t) => {
     const f = await sandbox(t);
-    const { doc, copy, file } = await undecided(f);
-    const raw = await fsp.readFile(file);
+    const { doc, copy } = await undecided(f);
+    const before = await fsp.stat(doc, { bigint: true });
     const recovered = path.join(f.root, "doc.recovered.tex");
     assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
     assert.equal(await fsp.readFile(recovered, "utf8"), "the text being saved\n");
     assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n", "the file itself is never touched");
-    assert.deepEqual(await fsp.readFile(file), raw, "nor is the recovery file");
-    // asked again: the same file, nothing new
+    const after = await fsp.stat(doc, { bigint: true });
+    assert.deepEqual([after.ino, after.mtimeNs], [before.ino, before.mtimeNs]);
+    // the person has the text: the recovery file has done its work
+    assert.deepEqual(await leftovers(f.root), []);
+    // so opening the file again finds nothing kept for it
+    const replies = [];
+    await fileHandlers(f.workspace, replies).handleOpenFile("doc.tex");
+    assert.equal(replies.at(-1).content, "written by another editor\n");
+    assert.equal("keptCopies" in replies.at(-1), false);
+    // asked again (a second window whose notice is still up): the same file, nothing new
     assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
     assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), ["doc.recovered.tex"]);
-    // the recovery file settles as before; what was written for the person stays
+    // what was written for the person stays, whatever the file holds later
     await fsp.writeFile(doc, "the text being saved\n");
     assert.equal(await f.workspace.readFile("doc.tex"), "the text being saved\n");
-    assert.deepEqual(await leftovers(f.root), []);
     assert.equal(await fsp.readFile(recovered, "utf8"), "the text being saved\n");
+    // until the person removes it: then there is nothing to show for that recovery file
+    await fsp.rm(recovered);
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), null);
+  });
+
+  test("a file that already holds that text is shown, nothing written, and the recovery file goes too (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy } = await undecided(f);
+    const recovered = path.join(f.root, "doc.recovered.tex");
+    await fsp.writeFile(recovered, "the text being saved\n");
+    const own = await fsp.stat(recovered, { bigint: true });
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.equal((await fsp.stat(recovered, { bigint: true })).ino, own.ino, "their file, not a new one");
+    assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), ["doc.recovered.tex"]);
+    assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n");
+    assert.deepEqual(await leftovers(f.root), []);
+    assert.deepEqual(await f.workspace.readFile("doc.tex", { keptCopies: [] }), "written by another editor\n");
+  });
+
+  test("a file with that text that cannot be put on the disk is shown, and the recovery file stays (#135)", { timeout: 30_000, skip: process.platform === "win32" }, async (t) => {
+    const f = await sandbox(t);
+    const { copy, file } = await undecided(f);
+    const raw = await fsp.readFile(file);
+    const recovered = path.join(f.root, "doc.recovered.tex");
+    // their own copy of the text, which takes no writing
+    await fsp.writeFile(recovered, "the text being saved\n");
+    await fsp.chmod(recovered, 0o444);
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.deepEqual(await leftovers(f.root), [copy]);
+    assert.deepEqual(await fsp.readFile(file), raw);
+    // and it is still told of
+    const kept = [];
+    await f.workspace.readFile("doc.tex", { keptCopies: kept });
+    assert.deepEqual(kept, [copy]);
   });
 
   test("a name taken by another file is left alone and the next one is used (#135)", { timeout: 30_000 }, async (t) => {
@@ -349,24 +390,29 @@ if (process.argv[2] === "hold-child") {
     assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), second);
     assert.equal(await fsp.readFile(path.join(f.root, "doc.recovered.tex"), "utf8"), "someone's own file\n");
     assert.equal(await fsp.readFile(second, "utf8"), "the text being saved\n");
+    assert.deepEqual(await leftovers(f.root), []);
   });
 
   for (const [label, damage] of [
     ["one letter changed", (raw) => Buffer.concat([raw.subarray(0, -2), Buffer.from("X\n")])],
     ["its end cut off", (raw) => raw.subarray(0, -5)],
   ]) {
-    test(`a recovery file that no longer holds the text exactly is shown itself, nothing written (#135): ${label}`, { timeout: 30_000 }, async (t) => {
+    test(`a recovery file that no longer holds the text exactly is shown itself, nothing written, and stays (#135): ${label}`, { timeout: 30_000 }, async (t) => {
       const f = await sandbox(t);
       const { copy, file } = await undecided(f);
       await fsp.writeFile(file, damage(await fsp.readFile(file)));
       const later = new Date(Date.now() + 5 * 60_000);
       await fsp.utimes(file, later, later);
+      const damaged = await fsp.readFile(file);
       assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), file);
       assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+      // it may hold the only copy of what is left: it stays as it is
+      assert.deepEqual(await leftovers(f.root), [copy]);
+      assert.deepEqual(await fsp.readFile(file), damaged);
     });
   }
 
-  test("a folder that takes no new file: the recovery file is shown, nothing written (#135)", { timeout: 30_000, skip: process.platform === "win32" }, async (t) => {
+  test("a folder that takes no new file: the recovery file is shown, nothing written, and stays (#135)", { timeout: 30_000, skip: process.platform === "win32" }, async (t) => {
     const f = await sandbox(t);
     const { copy, file } = await undecided(f);
     t.mock.method(console, "warn", () => {});
@@ -374,26 +420,31 @@ if (process.argv[2] === "hold-child") {
     try {
       assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), file);
       assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+      assert.deepEqual(await leftovers(f.root), [copy]);
     } finally {
       await fsp.chmod(f.root, 0o755);
     }
   });
 
-  test("Show in Finder shows the file written, the original once the recovery file has settled, and only host paths (#135)", { timeout: 30_000 }, async (t) => {
+  test("Show in Finder shows the file written, again when pressed again, the original once the recovery file has settled, and only host paths (#135)", { timeout: 30_000 }, async (t) => {
     const f = await sandbox(t);
     const { doc, copy } = await undecided(f);
     const shown = [];
     const handlers = fileHandlers(f.workspace, [], shown);
     await handlers.handleRevealKeptCopy("doc.tex", copy);
     assert.deepEqual(shown, [path.join(f.root, "doc.recovered.tex")]);
-    // a name that is no recovery file, or one that has gone: the file itself
+    // pressed again for the recovery file that press removed (another window): the file written
+    assert.deepEqual(await leftovers(f.root), []);
+    await handlers.handleRevealKeptCopy("doc.tex", copy);
+    assert.deepEqual(shown.slice(1), [path.join(f.root, "doc.recovered.tex")]);
+    // a name that is no recovery file, or one that has gone some other way: the file itself
     await handlers.handleRevealKeptCopy("doc.tex", "../../etc/passwd");
     await handlers.handleRevealKeptCopy("doc.tex", ".tex64-recovery.tmp-1-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
-    assert.deepEqual(shown.slice(1), [doc, doc]);
+    assert.deepEqual(shown.slice(2), [doc, doc]);
     // outside the project: nothing
     t.mock.method(console, "warn", () => {});
     await handlers.handleRevealKeptCopy("../outside.tex", copy);
-    assert.equal(shown.length, 3);
+    assert.equal(shown.length, 4);
   });
 
   test("Show in Finder pressed while another process is saving the file waits for that save (#135)", { timeout: 30_000 }, async (t) => {
@@ -415,13 +466,14 @@ if (process.argv[2] === "hold-child") {
     assert.deepEqual(shown, [], "nothing is shown while the other save holds the file");
     assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
     assert.deepEqual(await locksNow(), held, "the other process keeps its lock");
+    assert.deepEqual(await fsp.readFile(file), raw, "and the recovery file is as it was");
     holder.send("release");
     await once(holder, "exit");
     await pressed;
     assert.deepEqual(shown, [path.join(f.root, "doc.recovered.tex")]);
     assert.equal(await fsp.readFile(shown[0], "utf8"), "the text being saved\n");
     assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n");
-    assert.deepEqual(await fsp.readFile(file), raw);
+    assert.deepEqual(await leftovers(f.root), [], "written out, so the recovery file is gone");
   });
 
   test("names for the text of an interrupted save keep the extension last, on both kinds of path (#135)", () => {

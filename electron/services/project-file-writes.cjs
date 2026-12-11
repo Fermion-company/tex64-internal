@@ -40,6 +40,10 @@ const tails = new Map();
 const quietLocks = new Map();
 const activeRecoveries = new Set();
 const retainedRecoveries = new Map();
+// Where extractKeptCopy put the text of a recovery file, by the file and that
+// recovery file's name, for this launch: the recovery file goes once its text
+// is written out, and another window whose notice is still up asks for it.
+const extractedCopies = new Map();
 let defaultDirectory = temporaryLockDirectory;
 
 const configureProjectFileLocks = (directory) => { defaultDirectory = directory; };
@@ -732,8 +736,9 @@ const sameFileAs = (header, named) => {
 //   either version again (tex64-internal #135). The same holds for the file
 //   another program has since put in its place (a new inode of the same
 //   name), which is never written back. Until then the recovery file may hold
-//   the only copy of both versions; it is never removed for that, and this
-//   returns KEPT.
+//   the only copy of both versions: it is not removed here, and this returns
+//   KEPT. It goes earlier only when a person has had the text of that save
+//   written out for them (extractKeptCopy).
 async function settleRecovery(recoveryFile, destination, ownership) {
   const recovery = await readRecoveryHeader(recoveryFile);
   if (!recovery) return;
@@ -810,15 +815,69 @@ async function recoverProjectFile(filename, options = {}) {
   }
 }
 
+// Asks the OS to put `file`'s bytes on the disk. False when it cannot be asked
+// (a link, a folder, or a file that does not take writing).
+async function flushed(file) {
+  let handle;
+  try {
+    handle = await fs.open(file, noFollow(constants.O_RDWR));
+    await handle.sync();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+// The two versions in the complete recovery file `recovery` (readRecoveryHeader),
+// when it still holds them exactly as TeX64 wrote them; else null.
+async function recoveryVersions(recovery) {
+  const { header } = recovery;
+  const contents = await fs.readFile(recovery.file);
+  const previous = contents.subarray(recovery.offset, recovery.offset + header.old.size);
+  const proposed = contents.subarray(recovery.offset + header.old.size);
+  return contents.length === recovery.size && matches(previous, header.old) && matches(proposed, header.new)
+    ? { previous, proposed } : null;
+}
+
+const extractedKey = (destination, copyName) => `${keyOf(destination)}\n${copyName}`;
+
+// `target` holds the text (`copy`: its size and hash) that the recovery file
+// `file` kept for `filename`: the person has it as a file of their own, so the
+// recovery file has done its work. It is removed, and the editor stops telling
+// of it (tex64-internal #135); what `filename` held before that save goes with
+// it. Only once `target` is on the disk, under `filename`'s lock, and only the
+// very file the text was cut from, with no save still using it: one settled
+// or changed meanwhile is left as it is. When any of this fails the recovery
+// file stays, and is told of again at the next launch.
+async function removeExtractedRecovery(filename, file, copy, target, lockOptions) {
+  try {
+    if (!matches(await fs.readFile(target), copy) || !await flushed(target)) return;
+    await syncDirectory(path.dirname(target));
+    await withProjectFileWrites([filename], async () => {
+      const recovery = await readRecoveryHeader(file);
+      if (!recovery?.header || !await recoverySettled(recovery, lockOptions.ownership ?? {})) return;
+      const versions = await recoveryVersions(recovery);
+      if (!versions || !matches(versions.proposed, copy)) return;
+      await fs.unlink(file);
+    }, lockOptions);
+  } catch (error) {
+    console.warn("[project write] Could not remove the recovery file of an interrupted save:", error?.message ?? error);
+  }
+}
+
 // The text a save that never finished was writing, kept in `copyName` (one of
 // the recovery files recoverProjectFile kept for `filename`), as a file of its
-// own beside it (recovered-file-names.cjs) that a person can open. It never touches
-// `filename` or the recovery file, which settles as before, and never
-// replaces a file; what it writes is the person's and is never removed.
+// own beside it (recovered-file-names.cjs) that a person can open. It never
+// touches `filename` and never replaces a file; what it writes is the
+// person's and is never removed. Once that file holds the text, the recovery
+// file is removed (removeExtractedRecovery).
 // Returns the file to show: the one written, or one that already holds exactly
 // that text. When the text cannot be cut out exactly (the recovery file is
 // incomplete or has been changed), no name is free, or the folder takes no new
-// file, it returns the recovery file itself. null: no such recovery file.
+// file, it returns the recovery file itself, which stays. null: no such
+// recovery file, and none whose text this launch wrote out.
 async function extractKeptCopy(filename, copyName, { projectRoot, ...lockOptions } = {}) {
   if (!RECOVERY_NAME.test(String(copyName))) return null;
   const destination = canonicalPath(filename);
@@ -830,28 +889,35 @@ async function extractKeptCopy(filename, copyName, { projectRoot, ...lockOptions
     if (!recovery) return null;
     const { header } = recovery;
     if (!header || (header.name !== path.basename(destination) && !sameFileAs(header, named))) return { file };
-    const contents = await fs.readFile(file);
-    const previous = contents.subarray(recovery.offset, recovery.offset + header.old.size);
-    const proposed = contents.subarray(recovery.offset + header.old.size);
-    if (contents.length !== recovery.size || !matches(previous, header.old) || !matches(proposed, header.new)) return { file };
-    return { file, text: Buffer.from(proposed), digest: header.new };
+    const versions = await recoveryVersions(recovery);
+    return versions ? { file, text: Buffer.from(versions.proposed), digest: header.new } : { file };
   }, lockOptions);
-  if (!found?.text) return found?.file ?? null;
+  if (!found) {
+    // gone after its text was written out: that file, while it is there
+    const written = extractedCopies.get(extractedKey(destination, copyName));
+    return written && (await fs.lstat(written).catch(() => null))?.isFile() ? written : null;
+  }
+  if (!found.text) return found.file;
   const holdsText = async (target) => {
     const bytes = await fs.readFile(target).catch(() => null);
     return Boolean(bytes) && matches(bytes, found.digest);
   };
+  const handedOver = async (target) => {
+    extractedCopies.set(extractedKey(destination, copyName), target);
+    await removeExtractedRecovery(filename, found.file, found.digest, target, lockOptions);
+    return target;
+  };
   for (const target of recoveredFileNames(destination)) {
     try {
       if (await fs.lstat(target).catch(ifMissing)) {
-        if (await holdsText(target)) return target;
+        if (await holdsText(target)) return await handedOver(target);
         continue;
       }
       await writeProjectFile(target, found.text, { exclusive: true, durable: true, projectRoot, ...lockOptions });
-      return target;
+      return await handedOver(target);
     } catch (error) {
       if (error?.code === "EEXIST") {
-        if (await holdsText(target)) return target;
+        if (await holdsText(target)) return await handedOver(target);
         continue;
       }
       console.warn("[project write] Could not write the text of an interrupted save:", error?.message ?? error);

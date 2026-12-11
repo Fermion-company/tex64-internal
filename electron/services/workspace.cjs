@@ -392,7 +392,8 @@ class WorkspaceManager {
   }
 
   // The text an interrupted save was writing, kept in the recovery file
-  // `copyName`, as a file beside the original: the file to show for it.
+  // `copyName`, as a file beside the original: the file to show for it. The
+  // recovery file goes once that file holds the text.
   async extractKeptCopy(relativePath, copyName) {
     return extractKeptCopy(this.resolvePath(relativePath), copyName, {
       directory: this.fileLockDirectory, projectRoot: this.rootPath,

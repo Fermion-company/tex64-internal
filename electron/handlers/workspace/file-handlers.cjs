@@ -1043,10 +1043,13 @@ const createWorkspaceFileHandlers = (ctx) => {
   // "The last save did not finish" > Show in Finder: the text that save was
   // writing as a file of its own beside the original, or the recovery file
   // when that cannot be cut out exactly (project-file-writes.cjs
-  // extractKeptCopy). Once that recovery file has settled, the original. The
-  // message names only the open file and a recovery file name; what is shown
-  // is a path the host found itself. Another TeX64 process saving the file
-  // at that moment keeps its lock: the press waits for that save to end.
+  // extractKeptCopy). Writing the text out removes the recovery file, so the
+  // file is not told of again; a later press for the same one (another
+  // window) shows the file written. Once a recovery file has settled some
+  // other way, the original. The message names only the open file and a
+  // recovery file name; what is shown is a path the host found itself.
+  // Another TeX64 process saving the file at that moment keeps its lock: the
+  // press waits for that save to end.
   const handleRevealKeptCopy = async (relativePath, copyName) => {
     const rootPath = ensureWorkspace();
     if (!rootPath || typeof relativePath !== "string" || typeof copyName !== "string") return;
