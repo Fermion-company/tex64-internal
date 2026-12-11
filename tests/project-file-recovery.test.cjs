@@ -684,6 +684,24 @@ if (process.argv[2] === "hold-child") {
     assert.deepEqual((await fsp.readdir(f.root, { recursive: true })).filter(isStagingName), [], "no staging file is restored");
   });
 
+  test("the file list leaves staging and recovery files out, new and legacy, and keeps the person's files (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    // a recovery file that had to be kept for doc.tex
+    const { copy } = await undecided(f);
+    await fsp.mkdir(path.join(f.root, "chapters"));
+    const own = ["doc.tex", "main.tex", ".latexmkrc", "chapters/intro.tex", "doc.recovered.tex"];
+    const staged = [
+      `.tex64-write.tmp-1-${uuid}`, `.tex64-recovery.tmp-2-${uuid}`, ".main.tex.tmp-3-1764200000000",
+      `chapters/.tex64-recovery.tmp-4-${uuid}`,
+    ];
+    for (const name of [...own.slice(1), ...staged]) await fsp.writeFile(path.join(f.root, name), "text");
+    assert.deepEqual((await f.workspace.listFiles()).sort(), [...own].sort());
+    // left out of the list, it is still found for its file
+    const kept = [];
+    await f.workspace.readFile("doc.tex", { keptCopies: kept });
+    assert.deepEqual(kept, [copy]);
+  });
+
   test("the build's project inventory ignores staging files, new and legacy", async (t) => {
     const { projectLookupInventory } = require("../electron/services/build/recorder-ownership.cjs");
     const f = await sandbox(t);

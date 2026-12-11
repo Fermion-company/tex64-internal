@@ -339,7 +339,10 @@ class WorkspaceManager {
     await this.walkEntries({
       onFile: (relativePath, absolutePath) => {
         const name = path.basename(absolutePath);
-        if (isHiddenEditorFile(name)) {
+        // A save's staging file, or a recovery file kept for a file
+        // (tex64-internal #135), is no project file: the watcher, history and
+        // the build's inventory leave them out the same way.
+        if (isHiddenEditorFile(name) || isStagingName(name)) {
           return;
         }
         results.push(relativePath);
