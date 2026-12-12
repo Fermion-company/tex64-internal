@@ -1118,6 +1118,8 @@ class TdomEngineService {
           ...(fullOverlays.length ? { overlays: fullOverlays } : {}),
           ...(canonicalBuild ? { canonicalBuild } : {}),
           openRequestId: pending.requestId,
+          // The viewer fetches /doc separately. Older engines still return the full document.
+          compactResponse: true,
         },
         timeoutMs: this.documentOpenTimeoutMs,
       });
