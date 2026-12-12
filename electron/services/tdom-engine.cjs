@@ -1037,9 +1037,10 @@ class TdomEngineService {
     proc.on("error", (error) => this.handleEnd(proc, error));
     proc.on("exit", (code, signal) => this.handleEnd(proc, new Error(`tdom engine exited (code=${code} signal=${signal})`)));
 
-    const deadline = Date.now() + this.startTimeoutMs;
+    // A wall clock jump across sleep must not exhaust the child's startup budget.
+    const deadline = performance.now() + this.startTimeoutMs;
     let lastError;
-    while (this.proc === proc && Date.now() < deadline) {
+    while (this.proc === proc && performance.now() < deadline) {
       try {
         await requestJson(`${this.url}/status`, { timeoutMs: 1_000 });
         this.assertLifecycle(generation);
