@@ -114,7 +114,8 @@ if (process.argv[2] === "hold-child") {
           await fsp.chmod(doc, 0o640);
           // A second link keeps the save in place on every platform.
           await fsp.link(doc, alias);
-          const inode = (await fsp.stat(doc)).ino;
+          // Windows keeps only the read-only bit, so it reads back as 0o666.
+          const { ino: inode, mode: fileMode } = await fsp.stat(doc);
           const done = await interrupt({ file: doc, content: after, locks: f.locks, step, mode });
           const where = `${mode} step ${step}`;
           assert.ok(step < 200, "the save never completed");
@@ -135,7 +136,7 @@ if (process.argv[2] === "hold-child") {
           assert.equal(await fsp.readFile(alias, "utf8"), opened, where);
           const stat = await fsp.stat(doc);
           assert.equal(stat.ino, inode, where);
-          assert.equal(stat.mode & 0o777, 0o640, where);
+          assert.equal(stat.mode & 0o777, fileMode & 0o777, where);
           assert.deepEqual(await leftovers(f.root), [], where);
         }
       }
@@ -496,6 +497,7 @@ if (process.argv[2] === "hold-child") {
     await fsp.link(doc, alias);
     const open = fsp.open;
     let replaced = false;
+    let refused = null;
     t.mock.method(fsp, "open", async (filename, flags, ...args) => {
       const handle = await open(filename, flags, ...args);
       if (filename !== doc || typeof flags !== "number" || !(flags & fs.constants.O_WRONLY) || replaced) return handle;
@@ -505,7 +507,14 @@ if (process.argv[2] === "hold-child") {
           // Between TeX64's last check and its first byte: write and rename.
           replaced = true;
           await fsp.writeFile(path.join(f.root, ".doc.outside"), "OUTSIDE\n");
-          await fsp.rename(path.join(f.root, ".doc.outside"), doc);
+          try {
+            await fsp.rename(path.join(f.root, ".doc.outside"), doc);
+          } catch (error) {
+            // Windows refuses to replace a file another program holds open.
+            if (process.platform !== "win32") throw error;
+            refused = error.code;
+            await fsp.rm(path.join(f.root, ".doc.outside"), { force: true });
+          }
         }
         return write(...writeArgs);
       };
@@ -515,6 +524,15 @@ if (process.argv[2] === "hold-child") {
     const replies = [];
     await fileHandlers(f.workspace, replies).handleSaveFile("doc.tex", "editor text\n", { expectedContent: "old text\n" });
     assert.equal(replaced, true);
+    if (refused) {
+      // The outside program got the error instead, and the save went through.
+      t.mock.restoreAll();
+      assert.deepEqual(replies.map(({ type, ok }) => [type, ok]), [["saveResult", true]]);
+      assert.equal(await fsp.readFile(doc, "utf8"), "editor text\n");
+      assert.equal(await fsp.readFile(alias, "utf8"), "editor text\n", "saved in place");
+      assert.deepEqual(await leftovers(f.root), []);
+      return;
+    }
     assert.deepEqual(replies.map(({ type, ok }) => [type, ok]), [["saveResult", false]]);
     assert.match(replies[0].error, /changed on disk/);
     assert.equal(await fsp.readFile(doc, "utf8"), "OUTSIDE\n");
