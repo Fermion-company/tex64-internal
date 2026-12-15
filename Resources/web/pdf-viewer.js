@@ -3352,6 +3352,12 @@ const initPdfViewer = () => {
     const data = event.data;
     if (!data || data.source !== "tdom-embed" || !hasLiveSession()) return;
     if (!liveActivation || data.activationId !== liveActivation.id) return;
+    if (data.action === "opening-failed") {
+      if (Number(data.documentEpoch) === Number(liveActivation.pendingDocumentEpoch ?? liveActivation.documentEpoch)) {
+        deactivateLive();
+      }
+      return;
+    }
     if (data.action === "reset-pending") {
       if (isLiveHeld()) {
         const documentEpoch = Number(data.documentEpoch);

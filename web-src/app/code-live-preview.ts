@@ -677,7 +677,26 @@ export const initCodeLivePreview = ({
 
   // Autosave may replace the file before main checks the Build cache.
   // Keep at most one opening text, only until the first push.
-  let openingModel: { model: ModelSource; text: string } | null = null;
+  let openingModel: { model: ModelSource; text?: string; undo?: number[][] } | null = null;
+  const rememberOpening = (model: ModelSource) => {
+    const path = getEditorModelPath(model);
+    if (!active || model.isDisposed?.() || !path || !/\.tex$/i.test(path)) return;
+    const root = typeof getRootFile === "function" && getRootFile();
+    if (sync && queuedSessionKey && liveTarget?.pdfPath.replace(/\.pdf$/i, ".tex") === path) return;
+    if (root && path !== root || openingModel && !root) return;
+    const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 1;
+    const limit = memory * 2 ** 20;
+    const length = (model as ModelSource & { getValueLength?: () => number }).getValueLength?.();
+    // A large buffer is already owned by the editor. Keep only an undo
+    // description of insertions until main can verify the Build hash.
+    if (length !== undefined && length * 2 > limit) {
+      openingModel = { model, undo: [] };
+      return;
+    }
+    const text = model.getValue();
+    if (text.length * 2 > limit || !root && !/\\begin\s*\{document\}/.test(text)) return;
+    openingModel = { model, text };
+  };
   let modelsWatched = false;
   const watchModels = () => {
     if (modelsWatched) return;
@@ -685,17 +704,25 @@ export const initCodeLivePreview = ({
     if (!api?.onDidCreateModel) return;
     modelsWatched = true;
     const watch = (model: ModelSource) => {
-      model.onDidChangeContent?.((event) => onModelContent(model, event));
-      if (bridge?.onOpeningPaper) queueMicrotask(() => {
-        if (!active || model.isDisposed?.() || !/\.tex$/i.test(getEditorModelPath(model) ?? "")) return;
-        const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 1;
-        const text = readModelText(model);
-        if (text.length * 2 <= memory * 2 ** 20) openingModel = { model, text };
+      model.onDidChangeContent?.((event) => {
+        const undo = openingModel?.model === model && openingModel.undo;
+        if (undo) {
+          const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 1;
+          if (event.isFlush || !event.changes?.length ||
+              event.changes.some(c => c.rangeLength) || undo.length + event.changes.length > memory * 1024) {
+            openingModel = null;
+          } else for (const change of event.changes) undo.push([change.rangeOffset, change.text.length]);
+        }
+        onModelContent(model, event);
       });
+      if (bridge?.onOpeningPaper) queueMicrotask(() => rememberOpening(model));
     };
     for (const model of api.getModels?.() ?? []) watch(model);
     api.onDidCreateModel(watch);
-    api.onWillDisposeModel?.(onModelDisposed);
+    api.onWillDisposeModel?.(model => {
+      if (openingModel?.model === model) openingModel = null;
+      onModelDisposed(model);
+    });
   };
 
   // One full push: the snapshot goes now, in order with the edits around it.
@@ -724,6 +751,13 @@ export const initCodeLivePreview = ({
       const off = bridge.onOpeningPaper?.(paper => {
         if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
             pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView) return;
+        if (paper.withdrawn) {
+          if (engineUrl === paper.url && liveSessionKey === snapshot.sessionKey) {
+            engineUrl = null;
+            distributeLive(null, ++liveGeneration);
+          }
+          return;
+        }
         if (engineUrl !== paper.url || liveSessionKey !== snapshot.sessionKey) liveGeneration += 1;
         engineUrl = paper.url;
         liveSessionKey = snapshot.sessionKey;
@@ -732,7 +766,7 @@ export const initCodeLivePreview = ({
       });
       try {
         result = await bridge.push({ ...snapshot.payload, sync: pushSync,
-          ...(sameRoot ? { openingSource: original.text } : {}) });
+          ...(sameRoot ? { openingSource: original.text, openingUndo: original.undo } : {}) });
       } finally { off?.(); }
       if (!result?.ok) failure = result?.error || "live preview push failed";
     } catch (error) {
@@ -995,6 +1029,7 @@ export const initCodeLivePreview = ({
   const suspend = () => {
     retireFirstPaper(false);
     if (runningPdf) void bridge?.supersedePdf?.(runningPdf.id);
+    openingModel = null;
     modelTexts = new WeakMap();
     if (usingPdf() || publishedFallback) clearFallbackPaper();
     fallback = false;

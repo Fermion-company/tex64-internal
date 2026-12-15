@@ -1143,6 +1143,7 @@ class TdomEngineService {
       let opened;
       try { opened = await promise; }
       finally {
+        if (!opened) paper?.withdraw?.(true);
         paper?.stop();
         if (this.inFlightOpen === opening) this.inFlightOpen = null;
       }
@@ -1232,11 +1233,10 @@ class TdomEngineService {
     const requiresOpen = this.needsOpen(snapshot);
     this.openingPaper?.invalidate();
     this.openingPaper = null;
-    if (requiresOpen && this.openingPreview && onPaper && snapshot.projectRoot && !snapshot.overlays.size &&
-        snapshot.source.length * 2 <= os.totalmem() / 2048) {
-      const paper = this.openingPaper = new OpeningPaper(snapshot, payload.sync, () => {
+    if (requiresOpen && this.openingPreview && onPaper && snapshot.projectRoot && !snapshot.overlays.size) {
+      const paper = this.openingPaper = new OpeningPaper(snapshot, payload.sync, withdrawn => {
         if (this.openingPaper === paper && generation === this.lifecycleGeneration && this.syncId === payload.sync) {
-          onPaper({ sync: payload.sync, url: this.url });
+          onPaper({ sync: payload.sync, url: this.url, withdrawn: !!withdrawn });
         }
       });
       snapshot.paper = paper;
@@ -1264,7 +1264,7 @@ class TdomEngineService {
       // holds it, the page watch follows its length.
       const opens = this.needsOpen(snapshot);
       const length = opens ? await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot,
-        cached => snapshot.paper?.prepare(cached, payload.openingSource))
+        cached => snapshot.paper?.prepare(cached, payload.openingSource, payload.openingUndo))
         : { limited: false };
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
@@ -1425,18 +1425,20 @@ class TdomEngineService {
   edit(payload = {}) {
     if (payload.sync !== this.syncId) return Promise.resolve({ ok: true, stale: true });
     if (this.streamOps === 0) return this.sendEdits(payload);
-    this.openingPaper?.edit(payload);
+    const paper = this.openingPaper;
+    paper?.edit(payload);
+    const opening = paper && !paper.stopped ? { stream: paper.stream, seq: paper.seq } : null;
     this.streamOps += 1;
     let answer;
     const step = this.pushQueue.then(() => {
       this.streamOps -= 1;
-      answer = payload.sync === this.syncId ? this.sendEdits(payload) : Promise.resolve({ ok: true, stale: true });
+      answer = payload.sync === this.syncId ? this.sendEdits(payload, opening) : Promise.resolve({ ok: true, stale: true });
     });
     this.pushQueue = step.then(() => undefined, () => undefined);
     return step.then(() => answer);
   }
 
-  sendEdits(payload) {
+  sendEdits(payload, opening = null) {
     const rootPath = this.lastPath;
     const projectRoot = this.lastProjectRoot;
     const failed = () => {
@@ -1484,6 +1486,7 @@ class TdomEngineService {
     if (!edits.length) return Promise.resolve({ ok: true });
     return this.dispatchStream({
       edits,
+      ...(opening ? { opening } : {}),
       ...(Number.isFinite(Number(payload.clientEditAtEpochMs))
         ? { clientEditAtEpochMs: Number(payload.clientEditAtEpochMs) } : {}),
     }).then((answer) => answer.ok ? answer : failed());

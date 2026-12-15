@@ -10,7 +10,7 @@ const digest = source => crypto.createHash("sha256").update(source).digest("hex"
 
 // A mismatched root remains ineligible for canonical adoption. Its old,
 // verified bytes can still describe the ink on the stored Build PDF.
-function openingProof(cached, snapshot, original) {
+function openingProof(cached, snapshot, original, undo) {
   const check = cached?.validation;
   const root = snapshot.projectRoot, file = snapshot.filePath;
   if (!cached?.hit || !check?.artifactsVerified || !check.manifestVerified || !check.rootPathUnchanged ||
@@ -21,11 +21,18 @@ function openingProof(cached, snapshot, original) {
   if (check.inputMismatches.some(item => !isRoot(item) ||
       !["input-content-changed", "input-size-changed"].includes(item.reason))) return null;
   const record = cached.inputs.find(isRoot);
-  if (!record || record.bytes > limit) return null;
+  if (!record) return null;
   const rootHash = record.sha256;
   let source = snapshot.source;
   if (digest(source) !== rootHash) {
-    source = original;
+    if (Array.isArray(undo) && undo.length <= limit / 64) {
+      for (let i = undo.length - 1; i >= 0; i--) {
+        const [offset, length] = undo[i];
+        if (![offset, length].every(Number.isSafeInteger) ||
+            offset < 0 || length < 0 || offset + length > source.length) return null;
+        source = source.slice(0, offset) + source.slice(offset + length);
+      }
+    } else source = original;
     if (typeof source !== "string" || digest(source) !== rootHash) {
       if (fs.statSync(file).size > limit) return null;
       source = fs.readFileSync(file, "utf8");
@@ -48,8 +55,8 @@ class OpeningPaper {
     this.seq = 0;
   }
 
-  prepare(cached, original) {
-    try { this.proof = openingProof(cached, this.snapshot, original); }
+  prepare(cached, original, undo) {
+    try { this.proof = openingProof(cached, this.snapshot, original, undo); }
     catch { this.proof = null; }
   }
 
@@ -66,7 +73,6 @@ class OpeningPaper {
               length < 0 || offset + length > this.source.length || typeof text !== "string") return this.invalidate();
           this.source = this.source.slice(0, offset) + text + this.source.slice(offset + length);
         }
-        if (this.source.length * 2 > limit) return this.invalidate();
       }
       this.seq++;
       this.schedule();
@@ -91,7 +97,19 @@ class OpeningPaper {
     this.running = true;
     const { stream, seq, source } = this;
     try {
-      const result = await this.post({ stream, seq, source, proof: this.proof });
+      // For large books reuse the authoritative open request. Only the
+      // changed span crosses the wire, even on the first preview.
+      const base = this.snapshot.source;
+      const pack = text => {
+        if (typeof text !== "string" || base.length * 2 <= limit) return text;
+        let start = 0, a = base.length, b = text.length;
+        while (start < a && start < b && base[start] === text[start]) start++;
+        while (a > start && b > start && base[a - 1] === text[b - 1]) { a--; b--; }
+        if ((b - start) * 2 > limit) return null;
+        return { start, end: a, text: text.slice(start, b) };
+      };
+      const proof = this.proof && { ...this.proof, source: pack(this.proof.source) };
+      const result = await this.post({ stream, seq, source: pack(source), proof });
       if (this.stopped) return;
       if (result.waiting) {
         this.timer = setTimeout(() => this.send(), 50);
@@ -100,10 +118,18 @@ class OpeningPaper {
       this.proof = null;
       if (!result.ready) return this.stop();
       if (seq === this.seq && this.notify) {
+        this.withdraw = this.notify;
         this.notify();
         this.notify = null;
       }
-    } catch { this.stop(); }
+    } catch {
+      // Delivery may have succeeded. Revoke that exact ticket even when
+      // the lost request was an undo, and never retry older content.
+      if (this.stopped) return;
+      this.withdraw?.(true);
+      this.stop();
+      try { await this.post({ stream, seq: this.seq + 1, through: this.seq, source: null }); } catch {}
+    }
     finally {
       this.running = false;
       if (this.seq !== seq) this.schedule();
@@ -113,7 +139,7 @@ class OpeningPaper {
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
-    this.source = this.proof = this.notify = null;
+    this.source = this.proof = this.notify = this.withdraw = null;
   }
 }
 module.exports = { openingProof, OpeningPaper };

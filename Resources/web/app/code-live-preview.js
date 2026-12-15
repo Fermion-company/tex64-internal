@@ -656,6 +656,30 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     // Autosave may replace the file before main checks the Build cache.
     // Keep at most one opening text, only until the first push.
     let openingModel = null;
+    const rememberOpening = (model) => {
+        var _a, _b, _c;
+        const path = getEditorModelPath(model);
+        if (!active || ((_a = model.isDisposed) === null || _a === void 0 ? void 0 : _a.call(model)) || !path || !/\.tex$/i.test(path))
+            return;
+        const root = typeof getRootFile === "function" && getRootFile();
+        if (sync && queuedSessionKey && (liveTarget === null || liveTarget === void 0 ? void 0 : liveTarget.pdfPath.replace(/\.pdf$/i, ".tex")) === path)
+            return;
+        if (root && path !== root || openingModel && !root)
+            return;
+        const memory = Number(navigator.deviceMemory) || 1;
+        const limit = memory * 2 ** 20;
+        const length = (_c = (_b = model).getValueLength) === null || _c === void 0 ? void 0 : _c.call(_b);
+        // A large buffer is already owned by the editor. Keep only an undo
+        // description of insertions until main can verify the Build hash.
+        if (length !== undefined && length * 2 > limit) {
+            openingModel = { model, undo: [] };
+            return;
+        }
+        const text = model.getValue();
+        if (text.length * 2 > limit || !root && !/\\begin\s*\{document\}/.test(text))
+            return;
+        openingModel = { model, text };
+    };
     let modelsWatched = false;
     const watchModels = () => {
         var _a, _b, _c, _d;
@@ -667,22 +691,32 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         modelsWatched = true;
         const watch = (model) => {
             var _a;
-            (_a = model.onDidChangeContent) === null || _a === void 0 ? void 0 : _a.call(model, (event) => onModelContent(model, event));
-            if (bridge === null || bridge === void 0 ? void 0 : bridge.onOpeningPaper)
-                queueMicrotask(() => {
-                    var _a, _b;
-                    if (!active || ((_a = model.isDisposed) === null || _a === void 0 ? void 0 : _a.call(model)) || !/\.tex$/i.test((_b = getEditorModelPath(model)) !== null && _b !== void 0 ? _b : ""))
-                        return;
+            (_a = model.onDidChangeContent) === null || _a === void 0 ? void 0 : _a.call(model, (event) => {
+                var _a;
+                const undo = (openingModel === null || openingModel === void 0 ? void 0 : openingModel.model) === model && openingModel.undo;
+                if (undo) {
                     const memory = Number(navigator.deviceMemory) || 1;
-                    const text = readModelText(model);
-                    if (text.length * 2 <= memory * 2 ** 20)
-                        openingModel = { model, text };
-                });
+                    if (event.isFlush || !((_a = event.changes) === null || _a === void 0 ? void 0 : _a.length) ||
+                        event.changes.some(c => c.rangeLength) || undo.length + event.changes.length > memory * 1024) {
+                        openingModel = null;
+                    }
+                    else
+                        for (const change of event.changes)
+                            undo.push([change.rangeOffset, change.text.length]);
+                }
+                onModelContent(model, event);
+            });
+            if (bridge === null || bridge === void 0 ? void 0 : bridge.onOpeningPaper)
+                queueMicrotask(() => rememberOpening(model));
         };
         for (const model of (_c = (_b = api.getModels) === null || _b === void 0 ? void 0 : _b.call(api)) !== null && _c !== void 0 ? _c : [])
             watch(model);
         api.onDidCreateModel(watch);
-        (_d = api.onWillDisposeModel) === null || _d === void 0 ? void 0 : _d.call(api, onModelDisposed);
+        (_d = api.onWillDisposeModel) === null || _d === void 0 ? void 0 : _d.call(api, model => {
+            if ((openingModel === null || openingModel === void 0 ? void 0 : openingModel.model) === model)
+                openingModel = null;
+            onModelDisposed(model);
+        });
     };
     // One full push: the snapshot goes now, in order with the edits around it.
     const sendPush = async (snapshot, releaseBuildView) => {
@@ -714,6 +748,13 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                 if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
                     pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView)
                     return;
+                if (paper.withdrawn) {
+                    if (engineUrl === paper.url && liveSessionKey === snapshot.sessionKey) {
+                        engineUrl = null;
+                        distributeLive(null, ++liveGeneration);
+                    }
+                    return;
+                }
                 if (engineUrl !== paper.url || liveSessionKey !== snapshot.sessionKey)
                     liveGeneration += 1;
                 engineUrl = paper.url;
@@ -723,7 +764,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             });
             try {
                 result = await bridge.push({ ...snapshot.payload, sync: pushSync,
-                    ...(sameRoot ? { openingSource: original.text } : {}) });
+                    ...(sameRoot ? { openingSource: original.text, openingUndo: original.undo } : {}) });
             }
             finally {
                 off === null || off === void 0 ? void 0 : off();
@@ -1033,6 +1074,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         retireFirstPaper(false);
         if (runningPdf)
             void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _a === void 0 ? void 0 : _a.call(bridge, runningPdf.id));
+        openingModel = null;
         modelTexts = new WeakMap();
         if (usingPdf() || publishedFallback)
             clearFallbackPaper();
