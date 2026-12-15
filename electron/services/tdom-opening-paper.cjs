@@ -91,6 +91,20 @@ class OpeningPaper {
     }
   }
 
+  // A slow book can outlive the orphan timeout. Renew only while the
+  // host still owns this open, without copying the text or editing it.
+  renew() {
+    clearTimeout(this.heartbeat);
+    this.heartbeat = setTimeout(async () => {
+      if (this.stopped) return;
+      try {
+        const r = await this.post({ stream: this.stream, keepalive: true });
+        if (r.ready && !this.stopped) this.renew();
+      } catch { /* the server will expire an unreachable viewer */ }
+    }, 40000);
+    this.heartbeat?.unref?.();
+  }
+
   async send() {
     this.timer = null;
     if (this.stopped) return;
@@ -117,6 +131,7 @@ class OpeningPaper {
       }
       this.proof = null;
       if (!result.ready) return this.stop();
+      this.renew();
       if (seq === this.seq && this.notify) {
         this.withdraw = this.notify;
         this.notify();
@@ -139,6 +154,7 @@ class OpeningPaper {
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearTimeout(this.heartbeat);
     this.source = this.proof = this.notify = this.withdraw = null;
   }
 }
