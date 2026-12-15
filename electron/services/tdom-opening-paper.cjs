@@ -115,7 +115,7 @@ class OpeningPaper {
       // changed span crosses the wire, even on the first preview.
       const base = this.snapshot.source;
       const pack = text => {
-        if (typeof text !== "string" || base.length * 2 <= limit) return text;
+        if (typeof text !== "string" || text.length * 2 <= limit) return text;
         let start = 0, a = base.length, b = text.length;
         while (start < a && start < b && base[start] === text[start]) start++;
         while (a > start && b > start && base[a - 1] === text[b - 1]) { a--; b--; }

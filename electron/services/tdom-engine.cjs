@@ -864,7 +864,9 @@ class TdomEngineService {
   }
 
   async start(buildLeaseOwner = null) {
-    if (this.isRunning() && this.state === "ready") return { ok: true, url: this.url };
+    if (this.isRunning() && this.state === "ready") {
+      return { ok: true, url: this.url, ...(this.openingPreview ? { reopenPreview: 1 } : {}) };
+    }
     if (this.activeBuildLease && !this.activeBuildLease.released &&
         this.activeBuildLease !== buildLeaseOwner) {
       return this.runOutsideBuildLease(() => this.start());
