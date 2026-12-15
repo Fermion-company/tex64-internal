@@ -391,8 +391,10 @@ export type TdomEdit = {
 export type TdomBridge = {
   start?: (engine?: string) => Promise<{ ok: boolean; url?: string; fallback?: boolean; error?: string; code?: string; command?: string }>;
   stop?: () => Promise<{ ok: boolean; error?: string }>;
+  onOpeningPaper?: (handler: (paper: { sync: number; url: string }) => void) => () => void;
   push?: (payload: {
     sync: number;
+    openingSource?: string;
     source?: string;
     path?: string;
     workspaceRoot?: string;

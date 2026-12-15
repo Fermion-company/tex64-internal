@@ -33,6 +33,7 @@ const { getPopplerRuntime } = require("./poppler-runtime.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
 const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
+const { OpeningPaper } = require("./tdom-opening-paper.cjs");
 const { LivePreviewWindow } = require("./live-preview-window.cjs");
 
 // Off the tdom dev default (4633) so a manually run `npm start` in the
@@ -285,7 +286,7 @@ class TdomEngineService {
   // Whether `rootPath` is past the length Live is offered for, from the
   // paper of its last Build: beside the root, or the copy in the project's
   // Build cache (the output may go to another directory).
-  async checkPageLimit(rootPath, projectRoot = null) {
+  async checkPageLimit(rootPath, projectRoot = null, onPaper = null) {
     if (!rootPath) return { limited: false, pages: null };
     let cachedPaper = null;
     if (projectRoot && isWithin(projectRoot, rootPath)) {
@@ -294,6 +295,7 @@ class TdomEngineService {
           rootPath: projectRoot,
           mainFileName: path.relative(projectRoot, rootPath),
         });
+        onPaper?.(cached);
         const paper = cached?.hit ? cached.artifacts?.pdf?.filePath : null;
         if (typeof paper === "string" && paper) cachedPaper = paper;
       } catch { /* no usable cache: the paper beside the root still counts */ }
@@ -955,6 +957,7 @@ class TdomEngineService {
     const env = {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
+      TDOM_REOPEN_PREVIEW: "1",
       PORT: String(this.port),
       // The bundled Poppler bin comes first, so the engine's pdftocairo is
       // always TeX64's own: never a Homebrew or MacPorts copy, nor the xpdf
@@ -1042,11 +1045,12 @@ class TdomEngineService {
     let lastError;
     while (this.proc === proc && performance.now() < deadline) {
       try {
-        await requestJson(`${this.url}/status`, { timeoutMs: 1_000 });
+        const status = await requestJson(`${this.url}/status`, { timeoutMs: 1_000 });
         this.assertLifecycle(generation);
         if (this.proc !== proc) throw new Error("Live preview process changed during startup.");
         this.state = "ready";
         this.forgetDocument();
+        this.openingPreview = status?.reopenPreview === 1;
         this.editAgent = createEditAgent();
         // A Build may have begun while the child was starting. Apply its
         // resource lease before start() lets any pending /open proceed.
@@ -1070,6 +1074,9 @@ class TdomEngineService {
 
   // What the engine holds of the document; nothing once it is gone or restarted.
   forgetDocument() {
+    this.openingPaper?.stop();
+    this.openingPaper = null;
+    this.openingPreview = false;
     this.opened = false;
     this.lastPath = null;
     this.lastProjectRoot = null;
@@ -1109,6 +1116,8 @@ class TdomEngineService {
     // the open ends the engine's stream whether it succeeds or not
     this.stream = null;
     try {
+      const paper = snapshot.paper;
+      const preview = paper && paper === this.openingPaper && paper.proof && !paper.stopped;
       const promise = requestJson(`${this.url}/open`, {
         method: "POST",
         body: {
@@ -1118,16 +1127,25 @@ class TdomEngineService {
           ...(fullOverlays.length ? { overlays: fullOverlays } : {}),
           ...(canonicalBuild ? { canonicalBuild } : {}),
           openRequestId: pending.requestId,
+          ...(preview ? { reopen: paper.stream } : {}),
           // The viewer fetches /doc separately. Older engines still return the full document.
           compactResponse: true,
         },
         timeoutMs: this.documentOpenTimeoutMs,
       });
+      if (preview) {
+        const url = this.url;
+        paper.post = body => requestJson(`${url}/reopen`, { method: "POST", body });
+        paper.schedule();
+      }
       const opening = { snapshot, promise };
       this.inFlightOpen = opening;
       let opened;
       try { opened = await promise; }
-      finally { if (this.inFlightOpen === opening) this.inFlightOpen = null; }
+      finally {
+        paper?.stop();
+        if (this.inFlightOpen === opening) this.inFlightOpen = null;
+      }
       if (this.pendingOpenRequest === pending) this.pendingOpenRequest = null;
       // Every later change of this document goes to the engine as ranges in this stream.
       this.stream = typeof opened?.editStream === "string" ? { id: opened.editStream, seq: 0 } : null;
@@ -1199,7 +1217,7 @@ class TdomEngineService {
     };
   }
 
-  push(payload = {}) {
+  push(payload = {}, onPaper = null) {
     // TEX64_TRACE_PUSH=1: where a keystroke's time goes on its way to the engine
     const trace = process.env.TEX64_TRACE_PUSH && Number.isFinite(Number(payload.clientEditAtEpochMs))
       ? { at: Number(payload.clientEditAtEpochMs), marks: [["ipc", Date.now()]] } : null;
@@ -1212,6 +1230,17 @@ class TdomEngineService {
     this.streamOps += 1;
     const normalizedPath = snapshot.filePath;
     const requiresOpen = this.needsOpen(snapshot);
+    this.openingPaper?.invalidate();
+    this.openingPaper = null;
+    if (requiresOpen && this.openingPreview && onPaper && snapshot.projectRoot && !snapshot.overlays.size &&
+        snapshot.source.length * 2 <= os.totalmem() / 2048) {
+      const paper = this.openingPaper = new OpeningPaper(snapshot, payload.sync, () => {
+        if (this.openingPaper === paper && generation === this.lifecycleGeneration && this.syncId === payload.sync) {
+          onPaper({ sync: payload.sync, url: this.url });
+        }
+      });
+      snapshot.paper = paper;
+    }
     const mainFile = snapshot.projectRoot && snapshot.filePath
       ? path.relative(snapshot.projectRoot, snapshot.filePath).split(path.sep).join("/")
       : null;
@@ -1234,7 +1263,8 @@ class TdomEngineService {
       // Asked when the engine would have to open the document; while it
       // holds it, the page watch follows its length.
       const opens = this.needsOpen(snapshot);
-      const length = opens ? await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot)
+      const length = opens ? await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot,
+        cached => snapshot.paper?.prepare(cached, payload.openingSource))
         : { limited: false };
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
@@ -1246,6 +1276,7 @@ class TdomEngineService {
         return { ok: true, limited: true, ...(length.pages ? { pages: length.pages } : {}),
           ...(window?.pending ? { pending: true } : {}) };
       }
+      if (window) snapshot.paper?.stop();
       this.windowedPath = window ? normalizedPath : null;
       this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
       this.windowOuter = window?.outer ?? null;
@@ -1348,7 +1379,11 @@ class TdomEngineService {
     });
     const result = this.pushQueue.then(watched, watched);
     this.pushQueue = result.then(() => undefined, () => undefined);
-    void result.finally(() => { this.streamOps -= 1; }).catch(() => {});
+    void result.finally(() => {
+      this.streamOps -= 1;
+      snapshot.paper?.stop();
+      if (this.openingPaper === snapshot.paper) this.openingPaper = null;
+    }).catch(() => {});
     return result;
   }
 
@@ -1390,6 +1425,7 @@ class TdomEngineService {
   edit(payload = {}) {
     if (payload.sync !== this.syncId) return Promise.resolve({ ok: true, stale: true });
     if (this.streamOps === 0) return this.sendEdits(payload);
+    this.openingPaper?.edit(payload);
     this.streamOps += 1;
     let answer;
     const step = this.pushQueue.then(() => {

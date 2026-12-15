@@ -653,6 +653,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         pendingEdits.set(path, { model, changes: [], full: false, closed: true });
         flushEditsSoon();
     };
+    // Autosave may replace the file before main checks the Build cache.
+    // Keep at most one opening text, only until the first push.
+    let openingModel = null;
     let modelsWatched = false;
     const watchModels = () => {
         var _a, _b, _c, _d;
@@ -665,6 +668,16 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         const watch = (model) => {
             var _a;
             (_a = model.onDidChangeContent) === null || _a === void 0 ? void 0 : _a.call(model, (event) => onModelContent(model, event));
+            if (bridge === null || bridge === void 0 ? void 0 : bridge.onOpeningPaper)
+                queueMicrotask(() => {
+                    var _a, _b;
+                    if (!active || ((_a = model.isDisposed) === null || _a === void 0 ? void 0 : _a.call(model)) || !/\.tex$/i.test((_b = getEditorModelPath(model)) !== null && _b !== void 0 ? _b : ""))
+                        return;
+                    const memory = Number(navigator.deviceMemory) || 1;
+                    const text = readModelText(model);
+                    if (text.length * 2 <= memory * 2 ** 20)
+                        openingModel = { model, text };
+                });
         };
         for (const model of (_c = (_b = api.getModels) === null || _b === void 0 ? void 0 : _b.call(api)) !== null && _c !== void 0 ? _c : [])
             watch(model);
@@ -673,6 +686,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     };
     // One full push: the snapshot goes now, in order with the edits around it.
     const sendPush = async (snapshot, releaseBuildView) => {
+        var _a, _b;
         if (!(bridge === null || bridge === void 0 ? void 0 : bridge.push))
             return;
         sync += 1;
@@ -693,7 +707,27 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         let result = null;
         let failure = null;
         try {
-            result = await bridge.push({ ...snapshot.payload, sync: pushSync });
+            const original = openingModel;
+            openingModel = null;
+            const sameRoot = original && getEditorModelPath(original.model) === ((_a = snapshot.target) === null || _a === void 0 ? void 0 : _a.pdfPath.replace(/\.pdf$/i, ".tex"));
+            const off = (_b = bridge.onOpeningPaper) === null || _b === void 0 ? void 0 : _b.call(bridge, paper => {
+                if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
+                    pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView)
+                    return;
+                if (engineUrl !== paper.url || liveSessionKey !== snapshot.sessionKey)
+                    liveGeneration += 1;
+                engineUrl = paper.url;
+                liveSessionKey = snapshot.sessionKey;
+                liveTarget = snapshot.target;
+                distributeLive(engineUrl, liveGeneration);
+            });
+            try {
+                result = await bridge.push({ ...snapshot.payload, sync: pushSync,
+                    ...(sameRoot ? { openingSource: original.text } : {}) });
+            }
+            finally {
+                off === null || off === void 0 ? void 0 : off();
+            }
             if (!(result === null || result === void 0 ? void 0 : result.ok))
                 failure = (result === null || result === void 0 ? void 0 : result.error) || "live preview push failed";
         }

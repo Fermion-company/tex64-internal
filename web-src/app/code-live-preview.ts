@@ -675,6 +675,9 @@ export const initCodeLivePreview = ({
     flushEditsSoon();
   };
 
+  // Autosave may replace the file before main checks the Build cache.
+  // Keep at most one opening text, only until the first push.
+  let openingModel: { model: ModelSource; text: string } | null = null;
   let modelsWatched = false;
   const watchModels = () => {
     if (modelsWatched) return;
@@ -683,6 +686,12 @@ export const initCodeLivePreview = ({
     modelsWatched = true;
     const watch = (model: ModelSource) => {
       model.onDidChangeContent?.((event) => onModelContent(model, event));
+      if (bridge?.onOpeningPaper) queueMicrotask(() => {
+        if (!active || model.isDisposed?.() || !/\.tex$/i.test(getEditorModelPath(model) ?? "")) return;
+        const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 1;
+        const text = readModelText(model);
+        if (text.length * 2 <= memory * 2 ** 20) openingModel = { model, text };
+      });
     };
     for (const model of api.getModels?.() ?? []) watch(model);
     api.onDidCreateModel(watch);
@@ -709,7 +718,22 @@ export const initCodeLivePreview = ({
     let result: Awaited<ReturnType<NonNullable<typeof bridge.push>>> | null = null;
     let failure: string | null = null;
     try {
-      result = await bridge.push({ ...snapshot.payload, sync: pushSync });
+      const original = openingModel;
+      openingModel = null;
+      const sameRoot = original && getEditorModelPath(original.model) === snapshot.target?.pdfPath.replace(/\.pdf$/i, ".tex");
+      const off = bridge.onOpeningPaper?.(paper => {
+        if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
+            pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView) return;
+        if (engineUrl !== paper.url || liveSessionKey !== snapshot.sessionKey) liveGeneration += 1;
+        engineUrl = paper.url;
+        liveSessionKey = snapshot.sessionKey;
+        liveTarget = snapshot.target;
+        distributeLive(engineUrl, liveGeneration);
+      });
+      try {
+        result = await bridge.push({ ...snapshot.payload, sync: pushSync,
+          ...(sameRoot ? { openingSource: original.text } : {}) });
+      } finally { off?.(); }
       if (!result?.ok) failure = result?.error || "live preview push failed";
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
