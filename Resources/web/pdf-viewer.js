@@ -2667,11 +2667,12 @@ const initPdfViewer = () => {
     // An explicit jump replaces any pending viewport handoff.
     liveViewportHandoff = null;
     if (!isLive()) {
-      // Live is still staging (a large document's first typeset can take
-      // minutes): the static PDF is the paper on screen, so move it now. Its
-      // scroll reaches the frame through the staging viewport mirror, as the
-      // reader's own scrolling does; nothing is replayed later over it.
+      // A quick opening frame can reveal its old page before the static
+      // scroll event reaches the mirror. Hold it at this Jump immediately.
+      cancelLiveReveal();
       pendingLiveSync = null;
+      liveViewportHandoff = viewportHandoff({ page: payload.page, x: 0, y: payload.y,
+        blockY: payload.y, blockHeight: 0, marker: false });
       applySync(payload);
       return true;
     }
