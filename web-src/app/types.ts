@@ -389,7 +389,7 @@ export type TdomEdit = {
   closed?: true;
 };
 export type TdomBridge = {
-  start?: (engine?: string) => Promise<{ ok: boolean; url?: string; fallback?: boolean; error?: string; code?: string; command?: string }>;
+  start?: (engine?: string) => Promise<{ ok: boolean; url?: string; reopenPreview?: number; fallback?: boolean; error?: string; code?: string; command?: string }>;
   stop?: () => Promise<{ ok: boolean; error?: string }>;
   onOpeningPaper?: (handler: (paper: { sync: number; url: string; withdrawn?: boolean }) => void) => () => void;
   push?: (payload: {

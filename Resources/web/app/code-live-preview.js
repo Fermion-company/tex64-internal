@@ -1021,6 +1021,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             void start();
     };
     const start = async () => {
+        var _a;
         if (!(bridge === null || bridge === void 0 ? void 0 : bridge.start) || starting || Date.now() < retryStartAfter || !currentSession())
             return;
         const startLifecycleVersion = lifecycleVersion;
@@ -1039,6 +1040,23 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             if (!(result === null || result === void 0 ? void 0 : result.ok) || (!result.url && !result.fallback)) {
                 startDidNotHold((result === null || result === void 0 ? void 0 : result.error) || "");
                 return;
+            }
+            // Keep the existing startup gate until a burst already in progress
+            // has gone quiet. The first snapshot then reads the latest models.
+            // Nothing that has entered the edit stream is folded into the open.
+            if (result.reopenPreview === 1 && openingModel && !queuedSessionKey && latestInputAtEpochMs) {
+                const session = currentSession();
+                const deadline = performance.now() + 1000;
+                if ((session === null || session === void 0 ? void 0 : session.target) && (hasSavedPaper === null || hasSavedPaper === void 0 ? void 0 : hasSavedPaper(session.target))) {
+                    while (openingModel && ((_a = currentSession()) === null || _a === void 0 ? void 0 : _a.sessionKey) === session.sessionKey) {
+                        const delay = Math.min(deadline - performance.now(), latestInputAtEpochMs + 300 - Date.now());
+                        if (delay <= 0)
+                            break;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        if (!active || startLifecycleVersion !== lifecycleVersion || starting !== request)
+                            return;
+                    }
+                }
             }
             fallback = result.fallback === true;
             engineStarted = true;

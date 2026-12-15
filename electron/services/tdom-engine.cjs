@@ -1055,7 +1055,7 @@ class TdomEngineService {
         // A Build may have begun while the child was starting. Apply its
         // resource lease before start() lets any pending /open proceed.
         await this.applyActiveBuildLease();
-        return { ok: true, url: this.url };
+        return { ok: true, url: this.url, ...(this.openingPreview ? { reopenPreview: 1 } : {}) };
       } catch (error) {
         this.assertLifecycle(generation);
         lastError = error;
@@ -1292,7 +1292,12 @@ class TdomEngineService {
           await this.loadPersistedCanonicalBuild(snapshot.projectRoot, mainFile)
         : null;
       this.assertLifecycle(generation);
-      if (remembered && (!this.activeBuildLease || this.activeBuildLease.released)) {
+      // An autosave can race cache validation. If the editor already
+      // disproves the root hash, taking the import lease would only
+      // postpone the real canonical compile until the end of the walk.
+      const rootHash = this.openingPreview && remembered?.inputs?.find(input => input.path === normalizedPath)?.sha256;
+      const staleRoot = rootHash && crypto.createHash("sha256").update(snapshot.source).digest("hex") !== rootHash;
+      if (remembered && !staleRoot && (!this.activeBuildLease || this.activeBuildLease.released)) {
         let importLease = null;
         try {
           importLease = await this.acquireBuildLease({
