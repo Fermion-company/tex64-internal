@@ -477,7 +477,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
   const applyViewerFile = (
     group: EditorGroupState,
     path: string,
-    kind: "image" | "pdf" | "unbuilt-pdf",
+    kind: "image" | "pdf" | "unbuilt-pdf" | "kept-pdf",
     data?: string,
     mimeType?: string,
     position?: TabPosition,
@@ -497,7 +497,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
       deps.outline.render();
       deps.fileTree.render();
     }
-    if (kind !== "unbuilt-pdf") {
+    if (kind !== "unbuilt-pdf" && kind !== "kept-pdf") {
       deps.setBlockPreviewActive(false);
       deps.setAutoDetectedUi(false);
     }
@@ -512,6 +512,8 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
       group.viewer.showImageViewer(path, data, mimeType);
     } else if (kind === "unbuilt-pdf") {
       group.viewer.showUnbuiltPdf(path);
+    } else if (kind === "kept-pdf") {
+      group.viewer.showKeptPdf(path, data);
     } else {
       group.viewer.showPdfViewer(path, data, mimeType, preserveFocus || !isActiveGroup(group));
     }
@@ -1780,6 +1782,23 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
         setSplitViewEnabled(true);
         applyViewerFile(group, path, "unbuilt-pdf");
       }
+    },
+    // The paper the engine kept of the manuscript, in the automatic
+    // preview's place. Without data: whether it could be shown there.
+    openKeptPreview: (path: string, data: string | null) => {
+      const group = editorGroups.secondary;
+      const waiting = state.pendingOpenRequests;
+      // (the saved PDF's own first preview, still being read, gives way)
+      state.pendingOpenRequests = waiting.filter(request => !request.firstPreview);
+      const can = canShowFirstPreview(group, path);
+      if (!can || !data) {
+        state.pendingOpenRequests = waiting;
+        return can;
+      }
+      replaceFirstPreview(group, path);
+      setSplitViewEnabled(true);
+      applyViewerFile(group, path, "kept-pdf", data, "application/pdf", undefined, true);
+      return true;
     },
     requestOpenFile,
     requestOpenFileInBackground,

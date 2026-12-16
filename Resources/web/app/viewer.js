@@ -94,6 +94,9 @@ export const createViewer = (deps) => {
     let pdfViewerReady = false;
     let pdfViewerPath = null;
     let savedPdfRemoved = false;
+    // The PDF shown is the paper the engine kept of the manuscript, not the
+    // file the tab is named after (showKeptPdf).
+    let keptPdf = false;
     let pdfWorkspaceRoot = null;
     let pendingPdfSync = null;
     let pdfBuildPreview = null;
@@ -472,7 +475,7 @@ export const createViewer = (deps) => {
             showUnsupportedViewer();
         }
     };
-    const showPdfViewer = (path, data, mimeType, preserveFocus = false) => {
+    const showPdfViewer = (path, data, mimeType, preserveFocus = false, kept = false) => {
         if (!data || !(deps.editorViewerPdf instanceof HTMLIFrameElement)) {
             showUnsupportedViewer();
             return;
@@ -480,6 +483,7 @@ export const createViewer = (deps) => {
         try {
             const url = buildViewerBlobUrl(data, mimeType !== null && mimeType !== void 0 ? mimeType : "application/pdf");
             savedPdfRemoved = false;
+            keptPdf = kept;
             pdfViewerPath = path;
             pdfWorkspaceRoot = activePdfWorkspace;
             ensurePdfFrame();
@@ -507,9 +511,14 @@ export const createViewer = (deps) => {
             showUnsupportedViewer();
         }
     };
+    // First paper of a manuscript whose last session's paper the engine kept.
+    // Like the unbuilt one, it stands for the tab's PDF without being that
+    // file: turning Live off reads the saved PDF again, or closes the tab.
+    const showKeptPdf = (path, data) => showPdfViewer(path, data, "application/pdf", true, true);
     // First paper of a manuscript. Its PDF name identifies the tab, but
     // nothing on disk exists to open. Keep keyboard focus in the source.
     const showUnbuiltPdf = (path) => {
+        keptPdf = false;
         clearViewerContent();
         pdfViewerPath = path;
         pdfWorkspaceRoot = activePdfWorkspace;
@@ -567,8 +576,9 @@ export const createViewer = (deps) => {
         showImageViewer,
         showPdfViewer,
         showUnbuiltPdf,
+        showKeptPdf,
         markSavedPdfRemoved: () => { savedPdfRemoved = true; },
-        getUnbuiltPdfPath: () => viewerMode === "pdf" && (!viewerBlobUrl || savedPdfRemoved) ? pdfViewerPath : null,
+        getUnbuiltPdfPath: () => viewerMode === "pdf" && (!viewerBlobUrl || savedPdfRemoved || keptPdf) ? pdfViewerPath : null,
         showFallbackPreview,
         showUnsupportedViewer,
         setViewerMode,

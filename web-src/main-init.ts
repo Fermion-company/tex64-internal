@@ -913,6 +913,11 @@ export const initMain = () => {
       if (settingsUi.getPdfViewerMode() === "window") return "window";
       editorSession.openFirstPreview(target.pdfPath, getWorkspaceFiles().includes(target.pdfPath));
     },
+    showKeptPaper: (target, data) => {
+      if (!target?.workspaceRoot || target.workspaceRoot !== getWorkspaceRootKey()) return false;
+      if (settingsUi.getPdfViewerMode() === "window") return false;
+      return editorSession.openKeptPreview(target.pdfPath, data);
+    },
     closeFirstPaper: (switchingDocument) => {
       editorSession.cancelPendingFirstPreview();
       const right = editorSession.getEditorGroup("secondary");

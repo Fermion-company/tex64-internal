@@ -2572,7 +2572,20 @@ const initPdfViewer = () => {
   let liveActivation = null;
   const isLive = () => document.body.classList.contains("is-live");
   const isLivePending = () => document.body.classList.contains("is-live-pending");
-  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending);
+  // The PDF on screen, by the hash of its bytes: read once per document,
+  // and only when the engine sends rows made for one paper.
+  const paperHashes = new WeakMap();
+  const shownPaper = () => {
+    const doc = state.doc;
+    if (!doc) return null;
+    if (paperHashes.has(doc)) return paperHashes.get(doc);
+    paperHashes.set(doc, undefined);
+    Promise.resolve().then(() => doc.getData()).then(data => crypto.subtle.digest("SHA-256", data)).then(bytes => {
+      paperHashes.set(doc, Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
+    }, () => { paperHashes.set(doc, null); }).finally(() => opening.refresh());
+    return undefined;
+  };
+  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending, shownPaper);
   const isLiveHeld = () => document.body.classList.contains("is-live-held");
   const hasLiveSession = () => isLive() || isLivePending() || isLiveHeld();
   const liveViewportSync = (viewport) => {

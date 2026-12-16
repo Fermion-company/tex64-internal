@@ -33,7 +33,7 @@ const { getPopplerRuntime } = require("./poppler-runtime.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
 const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
-const { OpeningPaper } = require("./tdom-opening-paper.cjs");
+const { firstPaper, OpeningPaper } = require("./tdom-opening-paper.cjs");
 const { LivePreviewWindow } = require("./live-preview-window.cjs");
 
 // Off the tdom dev default (4633) so a manually run `npm start` in the
@@ -289,7 +289,7 @@ class TdomEngineService {
   // Whether `rootPath` is past the length Live is offered for, from the
   // paper of its last Build: beside the root, or the copy in the project's
   // Build cache (the output may go to another directory).
-  async checkPageLimit(rootPath, projectRoot = null, onPaper = null) {
+  async checkPageLimit(rootPath, projectRoot = null) {
     if (!rootPath) return { limited: false, pages: null };
     let cachedPaper = null;
     if (projectRoot && isWithin(projectRoot, rootPath)) {
@@ -298,12 +298,29 @@ class TdomEngineService {
           rootPath: projectRoot,
           mainFileName: path.relative(projectRoot, rootPath),
         });
-        onPaper?.(cached);
         const paper = cached?.hit ? cached.artifacts?.pdf?.filePath : null;
         if (typeof paper === "string" && paper) cachedPaper = paper;
       } catch { /* no usable cache: the paper beside the root still counts */ }
     }
     return this.pageLimit.check(rootPath, cachedPaper);
+  }
+
+  // The paper a document starts on while its Live opens (tdom-opening-paper
+  // firstPaper). TEX64_REOPEN_PAPER=saved: always the PDF beside the root.
+  firstPaper(rootPath) {
+    return firstPaper(this.workDir, rootPath, { preferSaved: process.env.TEX64_REOPEN_PAPER === "saved" });
+  }
+
+  // For the renderer: the kept paper's bytes when that is the one to show.
+  async keptFirstPaper(payload = {}) {
+    const workspaceRoot = typeof payload.workspaceRoot === "string" && path.isAbsolute(payload.workspaceRoot)
+      ? path.resolve(payload.workspaceRoot) : null;
+    const pdfPath = typeof payload.pdfPath === "string" ? payload.pdfPath : "";
+    if (!workspaceRoot || !/\.pdf$/i.test(pdfPath)) return { ok: true };
+    const rootPath = path.resolve(workspaceRoot, pdfPath.replace(/\.pdf$/i, ".tex"));
+    if (!isWithin(workspaceRoot, rootPath)) return { ok: true };
+    const { kept } = await this.firstPaper(rootPath);
+    return kept ? { ok: true, data: kept.bytes.toString("base64"), sha256: kept.sha256 } : { ok: true };
   }
 
   // The chapter of a document past the limit that Live can still follow: the
@@ -1055,7 +1072,7 @@ class TdomEngineService {
         if (this.proc !== proc) throw new Error("Live preview process changed during startup.");
         this.state = "ready";
         this.forgetDocument();
-        this.openingPreview = status?.reopenPreview === 2 && status?.reopenState === 1;
+        this.openingPreview = status?.reopenPreview === 2 && status?.reopenState === 2;
         this.editAgent = createEditAgent();
         // A Build may have begun while the child was starting. Apply its
         // resource lease before start() lets any pending /open proceed.
@@ -1132,7 +1149,7 @@ class TdomEngineService {
           ...(fullOverlays.length ? { overlays: fullOverlays } : {}),
           ...(canonicalBuild ? { canonicalBuild } : {}),
           openRequestId: pending.requestId,
-          ...(preview ? { reopen: paper.stream, reopenState: 1 } : {}),
+          ...(preview ? { reopen: paper.stream, reopenState: 2 } : {}),
           // The viewer fetches /doc separately. Older engines still return the full document.
           compactResponse: true,
         },
@@ -1269,9 +1286,11 @@ class TdomEngineService {
       // Asked when the engine would have to open the document; while it
       // holds it, the page watch follows its length.
       const opens = this.needsOpen(snapshot);
-      const length = opens ? await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot,
-        cached => snapshot.paper?.prepare(cached, payload.openingSource, payload.openingUndo))
-        : { limited: false };
+      const [length, first] = opens ? await Promise.all([
+        this.checkPageLimit(snapshot.filePath, snapshot.projectRoot),
+        snapshot.paper ? this.firstPaper(snapshot.filePath).catch(() => null) : null,
+      ]) : [{ limited: false }, null];
+      snapshot.paper?.prepare(first?.shown);
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
       const window = windowed ? await this.applyLiveWindow(snapshot, payload, generation) : null;
@@ -1510,6 +1529,16 @@ class TdomEngineService {
   }
 
   async focus(payload = {}) {
+    // While the document opens, the caret goes to the opening paper: the
+    // engine prepares the paragraph it stands in (root file only).
+    const paper = this.openingPaper;
+    if (paper && !paper.stopped && !this.opened && Number.isSafeInteger(Number(payload.offset))) {
+      const { projectRoot, filePath } = paper.snapshot;
+      const file = typeof payload.filePath === "string" && payload.filePath
+        ? path.resolve(projectRoot, payload.filePath) : filePath;
+      if (file === filePath) paper.caret(Number(payload.offset));
+      return { ok: true, opening: true };
+    }
     if (!this.isRunning() || this.state !== "ready" || !this.opened) {
       return { ok: false, error: "live preview engine is not ready" };
     }

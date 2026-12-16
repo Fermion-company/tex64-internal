@@ -112,6 +112,7 @@ export const initCodeLivePreview = ({
   onRuntimeError,
   hasSavedPaper,
   showFirstPaper,
+  showKeptPaper,
   closeFirstPaper,
 }: {
   getCompileEngine?: () => string;
@@ -133,6 +134,8 @@ export const initCodeLivePreview = ({
   onRuntimeError: (message: string | null) => void;
   hasSavedPaper?: (target: LivePreviewTarget) => boolean;
   showFirstPaper: (target: LivePreviewTarget) => "window" | void;
+  // With no data: whether the kept paper could be shown at all.
+  showKeptPaper?: (target: LivePreviewTarget, data: string | null) => boolean;
   closeFirstPaper: (switchingDocument: boolean) => void;
 }) => {
   // The document the live paper follows, decided like a Build: a file that is
@@ -326,6 +329,7 @@ export const initCodeLivePreview = ({
   let firstPaperSession: string | null = null;
   let firstPaperInWindow = false;
   const retireFirstPaper = (switchingDocument: boolean) => {
+    keptPendingFor = null;
     closeFirstPaper(switchingDocument);
     if (firstPaperInWindow) void bridge?.setUnbuiltWindow?.(null).catch(() => {});
     firstPaperSession = null;
@@ -336,6 +340,25 @@ export const initCodeLivePreview = ({
     firstPaperSession = key;
     firstPaperInWindow = showFirstPaper(target) === "window";
     if (firstPaperInWindow) void bridge?.setUnbuiltWindow?.(target).catch(() => {});
+  };
+  // The paper the engine kept of this document when it was last open (what
+  // Live last showed) stands in until this session's is ready: asked for
+  // first, and without one the saved PDF is shown as before. (Main answers
+  // from one small file when there is none.)
+  let keptPendingFor: string | null = null;
+  const offerKeptPaper = (key: string, target: LivePreviewTarget, saved: boolean) => {
+    const root = target.workspaceRoot;
+    if (!root || !bridge?.keptPaper || !showKeptPaper?.(target, null)) return false;
+    keptPendingFor = key;
+    void bridge.keptPaper({ workspaceRoot: root, pdfPath: target.pdfPath }).catch(() => null).then(kept => {
+      // (the document was left, or its Live came first: nothing to stand in for)
+      if (keptPendingFor !== key) return;
+      keptPendingFor = null;
+      if (!active || firstPaperSession === key || currentSession()?.sessionKey !== key) return;
+      if (kept?.data && liveSessionKey !== key && showKeptPaper(target, kept.data)) firstPaperSession = key;
+      else if (saved) offerFirstPaper(key, target);
+    });
+    return true;
   };
 
   const cursorOffset = (editor: LiveEditor | null = currentProjectSource()?.editor ?? null) => {
@@ -675,28 +698,6 @@ export const initCodeLivePreview = ({
     flushEditsSoon();
   };
 
-  // Autosave may replace the file before main checks the Build cache.
-  // Keep at most one opening text, only until the first push.
-  let openingModel: { model: ModelSource; text?: string; undo?: number[][] } | null = null;
-  const rememberOpening = (model: ModelSource) => {
-    const path = getEditorModelPath(model);
-    if (!active || model.isDisposed?.() || !path || !/\.tex$/i.test(path)) return;
-    const root = typeof getRootFile === "function" && getRootFile();
-    if (sync && queuedSessionKey && liveTarget?.pdfPath.replace(/\.pdf$/i, ".tex") === path) return;
-    if (root && path !== root || openingModel && !root) return;
-    const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 1;
-    const limit = memory * 2 ** 20;
-    const length = (model as ModelSource & { getValueLength?: () => number }).getValueLength?.();
-    // A large buffer is already owned by the editor. Keep only an undo
-    // description of insertions until main can verify the Build hash.
-    if (length !== undefined && length * 2 > limit) {
-      openingModel = { model, undo: [] };
-      return;
-    }
-    const text = model.getValue();
-    if (text.length * 2 > limit || !root && !/\\begin\s*\{document\}/.test(text)) return;
-    openingModel = { model, text };
-  };
   let modelsWatched = false;
   const watchModels = () => {
     if (modelsWatched) return;
@@ -704,25 +705,11 @@ export const initCodeLivePreview = ({
     if (!api?.onDidCreateModel) return;
     modelsWatched = true;
     const watch = (model: ModelSource) => {
-      model.onDidChangeContent?.((event) => {
-        const undo = openingModel?.model === model && openingModel.undo;
-        if (undo) {
-          const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 1;
-          if (event.isFlush || !event.changes?.length ||
-              event.changes.some(c => c.rangeLength) || undo.length + event.changes.length > memory * 1024) {
-            openingModel = null;
-          } else for (const change of event.changes) undo.push([change.rangeOffset, change.text.length]);
-        }
-        onModelContent(model, event);
-      });
-      if (bridge?.onOpeningPaper) queueMicrotask(() => rememberOpening(model));
+      model.onDidChangeContent?.((event) => onModelContent(model, event));
     };
     for (const model of api.getModels?.() ?? []) watch(model);
     api.onDidCreateModel(watch);
-    api.onWillDisposeModel?.(model => {
-      if (openingModel?.model === model) openingModel = null;
-      onModelDisposed(model);
-    });
+    api.onWillDisposeModel?.(onModelDisposed);
   };
 
   // One full push: the snapshot goes now, in order with the edits around it.
@@ -745,9 +732,6 @@ export const initCodeLivePreview = ({
     let result: Awaited<ReturnType<NonNullable<typeof bridge.push>>> | null = null;
     let failure: string | null = null;
     try {
-      const original = openingModel;
-      openingModel = null;
-      const sameRoot = original && getEditorModelPath(original.model) === snapshot.target?.pdfPath.replace(/\.pdf$/i, ".tex");
       const off = bridge.onOpeningPaper?.(paper => {
         if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
             pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView) return;
@@ -765,8 +749,11 @@ export const initCodeLivePreview = ({
         distributeLive(engineUrl, liveGeneration);
       });
       try {
-        result = await bridge.push({ ...snapshot.payload, sync: pushSync,
-          ...(sameRoot ? { openingSource: original.text, openingUndo: original.undo } : {}) });
+        const pushing = bridge.push({ ...snapshot.payload, sync: pushSync });
+        // A document being opened: where the caret stands in it goes along,
+        // and the engine makes the paragraph there ready to be typed in.
+        if (snapshot.sessionKey !== liveSessionKey) debouncedFocus();
+        result = await pushing;
       } finally { off?.(); }
       if (!result?.ok) failure = result?.error || "live preview push failed";
     } catch (error) {
@@ -921,8 +908,10 @@ export const initCodeLivePreview = ({
     // from the one it typeset; that push carries the release.
     const changedSinceBuild = Boolean(builtSnapshot) && (sourceRefreshPending ||
       session.sessionKey !== builtSnapshot?.sessionKey || sourceEditVersion !== builtSnapshot?.editVersion);
-    if (session.target && firstPaperSession !== session.sessionKey && hasSavedPaper?.(session.target)) {
-      offerFirstPaper(session.sessionKey, session.target);
+    if (session.target && firstPaperSession !== session.sessionKey && keptPendingFor !== session.sessionKey) {
+      const saved = Boolean(hasSavedPaper?.(session.target));
+      const asked = sessionChanged && !usingPdf() && offerKeptPaper(session.sessionKey, session.target, saved);
+      if (saved && !asked) offerFirstPaper(session.sessionKey, session.target);
     }
     queuedSessionKey = session.sessionKey;
     // For long books, main selects the chapter by the active path.
@@ -1000,21 +989,6 @@ export const initCodeLivePreview = ({
         startDidNotHold(result?.error || "");
         return;
       }
-      // Keep the existing startup gate until a burst already in progress
-      // has gone quiet. The first snapshot then reads the latest models.
-      // Nothing that has entered the edit stream is folded into the open.
-      if (result.reopenPreview === 1 && openingModel && !queuedSessionKey && latestInputAtEpochMs) {
-        const session = currentSession();
-        const deadline = performance.now() + 1000;
-        if (session?.target && hasSavedPaper?.(session.target)) {
-          while (openingModel && currentSession()?.sessionKey === session.sessionKey) {
-            const delay = Math.min(deadline - performance.now(), latestInputAtEpochMs + 300 - Date.now());
-            if (delay <= 0) break;
-            await new Promise(resolve => setTimeout(resolve, delay));
-            if (!active || startLifecycleVersion !== lifecycleVersion || starting !== request) return;
-          }
-        }
-      }
       fallback = result.fallback === true;
       engineStarted = true;
       engineKept = true;
@@ -1044,7 +1018,6 @@ export const initCodeLivePreview = ({
   const suspend = () => {
     retireFirstPaper(false);
     if (runningPdf) void bridge?.supersedePdf?.(runningPdf.id);
-    openingModel = null;
     modelTexts = new WeakMap();
     if (usingPdf() || publishedFallback) clearFallbackPaper();
     fallback = false;

@@ -8,39 +8,63 @@ const path = require("node:path");
 const limit = Math.floor(os.totalmem() / 2048);
 const digest = source => crypto.createHash("sha256").update(source).digest("hex");
 
-// A mismatched root remains ineligible for canonical adoption. Its old,
-// verified bytes can still describe the ink on the stored Build PDF.
-function openingProof(cached, snapshot, original, undo) {
-  const check = cached?.validation;
-  const root = snapshot.projectRoot, file = snapshot.filePath;
-  if (!cached?.hit || !check?.artifactsVerified || !check.manifestVerified || !check.rootPathUnchanged ||
-      !check.inputsRecorded || check.inputMismatchesTruncated || !cached.artifacts?.synctex ||
-      !cached.artifacts.pdf || cached.provenance?.engine?.profile?.effectiveEngine !== "lualatex" ||
-      cached.blockers.some(b => !["input-mismatch", "profile-unverified", "engine-unverified"].includes(b))) return null;
-  const isRoot = item => item.role !== "external" && path.resolve(root, item.path) === file;
-  if (check.inputMismatches.some(item => !isRoot(item) ||
-      !["input-content-changed", "input-size-changed"].includes(item.reason))) return null;
-  const record = cached.inputs.find(isRoot);
-  if (!record) return null;
-  const rootHash = record.sha256;
-  let source = snapshot.source;
-  if (digest(source) !== rootHash) {
-    if (Array.isArray(undo) && undo.length <= limit / 64) {
-      for (let i = undo.length - 1; i >= 0; i--) {
-        const [offset, length] = undo[i];
-        if (![offset, length].every(Number.isSafeInteger) ||
-            offset < 0 || length < 0 || offset + length > source.length) return null;
-        source = source.slice(0, offset) + source.slice(offset + length);
-      }
-    } else source = original;
-    if (typeof source !== "string" || digest(source) !== rootHash) {
-      if (fs.statSync(file).size > limit) return null;
-      source = fs.readFileSync(file, "utf8");
-      if (digest(source) !== rootHash) return null;
-    }
+// The engine keeps, in its work directory, the paper it last made of each
+// root file and the record that replays it (tdom-engine
+// checkpoint/reopen-state.js). `paper.json` there names that paper for the
+// host, which can show it before the engine has opened anything.
+const SCHEMA = 2;
+const HASH = /^[0-9a-f]{64}$/;
+// (a paper is held whole, twice, on its way to the viewer: by the machine)
+const paperLimit = Math.floor(os.totalmem() / 64);
+
+async function boundedRead(file, max) {
+  const handle = await fs.promises.open(file, "r");
+  try {
+    const { size } = await handle.stat();
+    if (!size || size > max) return null;
+    const bytes = Buffer.alloc(size);
+    return (await handle.read(bytes, 0, size, 0)).bytesRead === size ? bytes : null;
+  } finally { await handle.close(); }
+}
+
+// The paper kept for the root file `rootPath`: { sha256, file } of its PDF.
+async function keptPaper(workDir, rootPath) {
+  try {
+    if (!workDir || !rootPath) return null;
+    const real = await fs.promises.realpath(rootPath);
+    const dir = path.join(await fs.promises.realpath(workDir), "reopen-state", "v" + SCHEMA, digest(real));
+    const named = JSON.parse((await boundedRead(path.join(dir, "paper.json"), 65536)).toString("utf8"));
+    if (named?.schema !== SCHEMA || named.file !== real || !HASH.test(named.pdf ?? "")) return null;
+    return { sha256: named.pdf, file: path.join(dir, "paper.pdf") };
+  } catch { return null; }
+}
+
+// A PDF's bytes with their hash, or null (absent, unreadable, too large).
+async function paperBytes(file) {
+  try {
+    const bytes = await boundedRead(file, paperLimit);
+    return bytes && { bytes, sha256: digest(bytes) };
+  } catch { return null; }
+}
+
+// The first paper of a document whose Live is starting: the one the engine
+// kept, unless the PDF beside the root is that same paper (a Build nothing
+// was typed after), which is then shown as the file it is.
+//   { kept: { bytes, sha256 } | null, shown: sha256 | null }
+// `shown` is the paper the viewer starts on, by this rule: the engine makes
+// the first changes on that paper only (the viewer checks the bytes it has).
+async function firstPaper(workDir, rootPath, { preferSaved = false } = {}) {
+  const pdfPath = rootPath.replace(/\.tex$/i, ".pdf");
+  const [named, saved] = await Promise.all([
+    preferSaved ? null : keptPaper(workDir, rootPath),
+    pdfPath !== rootPath ? paperBytes(pdfPath) : null,
+  ]);
+  if (named && named.sha256 !== saved?.sha256) {
+    const kept = await paperBytes(named.file);
+    // (a save replaced it in between: the next open shows the new one)
+    if (kept?.sha256 === named.sha256) return { kept, shown: kept.sha256 };
   }
-  const { pdf, synctex } = cached.artifacts;
-  return { source, rootHash, pdf, synctex };
+  return { kept: null, shown: saved?.sha256 ?? null };
 }
 
 // The copy is best effort. It neither acknowledges edits nor supplies
@@ -55,9 +79,9 @@ class OpeningPaper {
     this.seq = 0;
   }
 
-  prepare(cached, original, undo) {
-    try { this.proof = openingProof(cached, this.snapshot, original, undo); }
-    catch { this.proof = null; }
+  // `shown`: the hash of the PDF the viewer starts on (firstPaper).
+  prepare(shown) {
+    this.proof = typeof shown === "string" && HASH.test(shown) ? { pdf: shown } : null;
   }
 
   edit(payload) {
@@ -77,6 +101,23 @@ class OpeningPaper {
       this.seq++;
       this.schedule();
     } catch { this.invalidate(); }
+  }
+
+  // Where the caret stands in the root file, before anything is typed
+  // there: the engine prepares that paragraph. Not an edit, and never sent
+  // again once it is one (the edit names its own paragraph). A caret the
+  // engine is not ready to hear of yet goes with the first text it is sent.
+  caret(offset) {
+    if (this.stopped || this.source === null || !Number.isSafeInteger(offset) || offset < 0) return;
+    this.at = offset;
+    if (!this.post || !this.heard) return;
+    const { stream, seq } = this;
+    clearTimeout(this.caretTimer);
+    this.caretTimer = setTimeout(() => {
+      if (this.stopped || this.seq !== seq || this.at !== offset) return;
+      this.at = null;
+      this.post({ stream, caret: offset }).catch(() => { /* the keystroke makes its own way */ });
+    }, 0);
   }
 
   invalidate() {
@@ -122,14 +163,16 @@ class OpeningPaper {
         if ((b - start) * 2 > limit) return null;
         return { start, end: a, text: text.slice(start, b) };
       };
-      const proof = this.proof && { ...this.proof, source: pack(this.proof.source) };
-      const result = await this.post({ stream, seq, source: pack(source), proof });
+      const at = Number.isSafeInteger(this.at) ? this.at : undefined;
+      const result = await this.post({ stream, seq, source: pack(source), proof: this.proof, caret: at });
       if (this.stopped) return;
       if (result.waiting) {
         this.timer = setTimeout(() => this.send(), 50);
         return;
       }
       this.proof = null;
+      this.heard = true;
+      if (this.at === at) this.at = null;
       if (!result.ready) return this.stop();
       this.renew();
       if (seq === this.seq && this.notify) {
@@ -155,7 +198,8 @@ class OpeningPaper {
     this.stopped = true;
     clearTimeout(this.timer);
     clearTimeout(this.heartbeat);
+    clearTimeout(this.caretTimer);
     this.source = this.proof = this.notify = this.withdraw = null;
   }
 }
-module.exports = { openingProof, OpeningPaper };
+module.exports = { firstPaper, keptPaper, OpeningPaper };

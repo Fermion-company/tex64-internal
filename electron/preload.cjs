@@ -155,6 +155,7 @@ const tdomApi = {
   setWindowPreview: async (payload) => ipcRenderer.invoke("tex64:tdom:set-window-preview", payload),
   fallbackMath: (payload) => ipcRenderer.invoke("tex64:tdom:fallback-math", payload),
   onOpeningPaper: handler => onPreviewMessage("preview:openingPaper", handler),
+  keptPaper: (payload) => ipcRenderer.invoke("tex64:tdom:kept-paper", payload),
   onInputsChanged: handler => onPreviewMessage("preview:inputsChanged", handler),
   onEngineExited: handler => onPreviewMessage("preview:engineExited", handler),
   supersedePdf: (id) => ipcRenderer.invoke("tex64:tdom:supersede-pdf", id),

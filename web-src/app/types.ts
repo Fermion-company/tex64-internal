@@ -392,10 +392,9 @@ export type TdomBridge = {
   start?: (engine?: string) => Promise<{ ok: boolean; url?: string; reopenPreview?: number; fallback?: boolean; error?: string; code?: string; command?: string }>;
   stop?: () => Promise<{ ok: boolean; error?: string }>;
   onOpeningPaper?: (handler: (paper: { sync: number; url: string; withdrawn?: boolean }) => void) => () => void;
+  keptPaper?: (payload: { workspaceRoot: string; pdfPath: string }) => Promise<{ ok: boolean; data?: string; sha256?: string }>;
   push?: (payload: {
     sync: number;
-    openingSource?: string;
-    openingUndo?: number[][];
     source?: string;
     path?: string;
     workspaceRoot?: string;

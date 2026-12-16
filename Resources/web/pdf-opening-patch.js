@@ -2,8 +2,11 @@ import { FIRST_CODE, patchFontSet } from "./pdf-opening-font.mjs";
 
 // The staging iframe supplies verified outlines only. Leave page layout,
 // scrolling and every unedited PDF canvas in the hands of PDF.js.
-export function openingPatch(pdfViewer, eventBus, current, pending) {
-  let active, frame, layer, mark, painted, latest;
+// `shown()`: the hash of the PDF on screen (undefined while it is being
+// read, null when it cannot be). The rows are made for one paper, named by
+// its hash: they are painted on that paper and on no other.
+export function openingPatch(pdfViewer, eventBus, current, pending, shown) {
+  let active, frame, layer, mark, painted, latest, held;
   // The outlines go through fillText as PDF.js's text does (pdf-opening-font.mjs):
   // a surface paints once its fonts are loaded, or as paths if they fail.
   // (one set a patch: a surface that only stops being pending keeps its seq)
@@ -56,7 +59,7 @@ export function openingPatch(pdfViewer, eventBus, current, pending) {
     layer?.remove();
     mark?.remove();
     dropFonts([]);
-    active = layer = mark = painted = latest = null;
+    active = layer = mark = painted = latest = held = null;
   };
   const waiting = yes => {
     if (!yes) {
@@ -71,7 +74,7 @@ export function openingPatch(pdfViewer, eventBus, current, pending) {
     }
   };
   function paint() {
-    if (!active || active !== current() || !pending()) return clear();
+    if (!active || active !== current() || !pending() || shown() !== latest?.pdf) return clear();
     const surface = latest?.patch ? latest : painted;
     if (!surface) return;
     const { patch, size } = surface;
@@ -173,8 +176,17 @@ export function openingPatch(pdfViewer, eventBus, current, pending) {
   eventBus.on("updateviewarea", schedule);
   function receive(s) {
     const owner = current();
-    if (!owner || !pending() || !s || !Number.isSafeInteger(s.seq) ||
+    if (!owner || !pending() || !s || !Number.isSafeInteger(s.seq) || typeof s.pdf !== "string" ||
         (owner.pendingDocumentEpoch != null && s.epoch !== owner.pendingDocumentEpoch)) return;
+    const paper = shown();
+    if (paper !== s.pdf) {
+      // Another paper is on screen: nothing of this one's is shown on it,
+      // the mark included. Not read yet: the newest surface waits (refresh).
+      clear();
+      if (paper === undefined) held = s;
+      return;
+    }
+    held = null;
     if (owner !== active || s.epoch > latest?.epoch) clear();
     if (latest && (s.epoch !== latest.epoch || s.stream !== latest.stream || s.seq < latest.seq ||
         s.seq === latest.seq && !latest.pending)) return;
@@ -188,5 +200,13 @@ export function openingPatch(pdfViewer, eventBus, current, pending) {
     waiting(!s.reset);
     if (s.patch) schedule();
   }
-  return { clear, receive };
+  // The paper on screen has been read, or replaced.
+  function refresh() {
+    const s = held;
+    if (s) {
+      held = null;
+      receive(s);
+    } else if (latest && shown() !== latest.pdf) clear();
+  }
+  return { clear, receive, refresh };
 }

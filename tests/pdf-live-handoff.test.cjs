@@ -285,6 +285,8 @@ test("the handoff holds until the reveal: a snapshot that loses the point calls 
     scaleModeBeforeCover: null, applyScaleMode: noop,
     // (no paper field is being edited, and no retained live frame stands)
     paperEditor: { isEditing: () => false }, discardRetainedPaper: noop,
+    // (no reopened paper carries a patch of what was typed)
+    opening: { clear: noop },
   });
   vm.runInContext(span("  const cancelLiveReveal =", "  const cancelLiveErrorSurface =") +
     span("  const liveViewportPositioned =", "  // After a Build") +
