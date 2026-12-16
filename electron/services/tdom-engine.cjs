@@ -224,6 +224,9 @@ class TdomEngineService {
     this.syncId = 0;
     // Pushes and edits that are still to reach the stream, in call order.
     this.streamOps = 0;
+    // Completed /open requests: an edit queued behind one was typed while
+    // the document was opening.
+    this.openCount = 0;
     // The chapters a window hands the engine emptied. The engine's text of
     // those files is not the editor's, so the editor's ranges into them are
     // not sent; every other file of a windowed document is typed into as usual.
@@ -1150,6 +1153,7 @@ class TdomEngineService {
         if (this.inFlightOpen === opening) this.inFlightOpen = null;
       }
       if (this.pendingOpenRequest === pending) this.pendingOpenRequest = null;
+      this.openCount += 1;
       // Every later change of this document goes to the engine as ranges in this stream.
       this.stream = typeof opened?.editStream === "string" ? { id: opened.editStream, seq: 0 } : null;
       if (!this.stream) console.warn("[tdom] The engine opened the document without an edit stream.");
@@ -1435,17 +1439,22 @@ class TdomEngineService {
     const paper = this.openingPaper;
     paper?.edit(payload);
     const opening = paper && !paper.stopped ? { stream: paper.stream, seq: paper.seq } : null;
+    const opens = this.openCount;
     this.streamOps += 1;
     let answer;
     const step = this.pushQueue.then(() => {
       this.streamOps -= 1;
-      answer = payload.sync === this.syncId ? this.sendEdits(payload, opening) : Promise.resolve({ ok: true, stale: true });
+      // The engine starts the paper of what was typed during an open sooner
+      // (tdom-engine canonical.openingCatchup); a later edit says nothing.
+      answer = payload.sync === this.syncId
+        ? this.sendEdits(payload, opening, this.openCount !== opens)
+        : Promise.resolve({ ok: true, stale: true });
     });
     this.pushQueue = step.then(() => undefined, () => undefined);
     return step.then(() => answer);
   }
 
-  sendEdits(payload, opening = null) {
+  sendEdits(payload, opening = null, heldForOpen = false) {
     const rootPath = this.lastPath;
     const projectRoot = this.lastProjectRoot;
     const failed = () => {
@@ -1494,6 +1503,7 @@ class TdomEngineService {
     return this.dispatchStream({
       edits,
       ...(opening ? { opening } : {}),
+      ...(heldForOpen ? { heldForOpen: true } : {}),
       ...(Number.isFinite(Number(payload.clientEditAtEpochMs))
         ? { clientEditAtEpochMs: Number(payload.clientEditAtEpochMs) } : {}),
     }).then((answer) => answer.ok ? answer : failed());
