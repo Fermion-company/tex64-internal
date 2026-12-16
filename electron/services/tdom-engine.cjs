@@ -1052,7 +1052,7 @@ class TdomEngineService {
         if (this.proc !== proc) throw new Error("Live preview process changed during startup.");
         this.state = "ready";
         this.forgetDocument();
-        this.openingPreview = status?.reopenPreview === 1;
+        this.openingPreview = status?.reopenPreview === 2 && status?.reopenState === 1;
         this.editAgent = createEditAgent();
         // A Build may have begun while the child was starting. Apply its
         // resource lease before start() lets any pending /open proceed.
@@ -1119,7 +1119,7 @@ class TdomEngineService {
     this.stream = null;
     try {
       const paper = snapshot.paper;
-      const preview = paper && paper === this.openingPaper && paper.proof && !paper.stopped;
+      const preview = paper && paper === this.openingPaper && !paper.stopped;
       const promise = requestJson(`${this.url}/open`, {
         method: "POST",
         body: {
@@ -1129,7 +1129,7 @@ class TdomEngineService {
           ...(fullOverlays.length ? { overlays: fullOverlays } : {}),
           ...(canonicalBuild ? { canonicalBuild } : {}),
           openRequestId: pending.requestId,
-          ...(preview ? { reopen: paper.stream } : {}),
+          ...(preview ? { reopen: paper.stream, reopenState: 1 } : {}),
           // The viewer fetches /doc separately. Older engines still return the full document.
           compactResponse: true,
         },

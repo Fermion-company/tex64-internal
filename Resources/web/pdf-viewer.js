@@ -1,3 +1,4 @@
+import { openingPatch } from "./pdf-opening-patch.js";
 import { fallbackPaperEditor } from "./pdf-fallback-editor.js";
 import * as pdfjs from "./pdfjs/pdf.min.mjs";
 import {
@@ -2571,6 +2572,7 @@ const initPdfViewer = () => {
   let liveActivation = null;
   const isLive = () => document.body.classList.contains("is-live");
   const isLivePending = () => document.body.classList.contains("is-live-pending");
+  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending);
   const isLiveHeld = () => document.body.classList.contains("is-live-held");
   const hasLiveSession = () => isLive() || isLivePending() || isLiveHeld();
   const liveViewportSync = (viewport) => {
@@ -2758,6 +2760,7 @@ const initPdfViewer = () => {
     // frame that is about to be navigated to about:blank.
     liveActivationSequence += 1;
     cancelLiveReveal();
+    opening.clear();
     liveActivation = null;
     resetLiveMark();
     liveSurfaceOwned = false;
@@ -3074,6 +3077,7 @@ const initPdfViewer = () => {
         }
         // Both mutations happen in one task. The already-painted iframe
         // replaces the opaque pdf.js cover on this compositor commit.
+        opening.clear();
         document.body.classList.remove("is-live-pending");
         document.body.classList.add("is-live");
         discardRetainedPaper();
@@ -3261,6 +3265,7 @@ const initPdfViewer = () => {
     deferredStaticFlushToken += 1;
     const id = `${Date.now().toString(36)}-${(++liveActivationSequence).toString(36)}`;
     cancelLiveReveal();
+    opening.clear();
     liveActivation = {
       id,
       url,
@@ -3352,6 +3357,7 @@ const initPdfViewer = () => {
     const data = event.data;
     if (!data || data.source !== "tdom-embed" || !hasLiveSession()) return;
     if (!liveActivation || data.activationId !== liveActivation.id) return;
+    if (data.action === "opening-patch") return opening.receive(data.surface);
     if (data.action === "opening-failed") {
       if (Number(data.documentEpoch) === Number(liveActivation.pendingDocumentEpoch ?? liveActivation.documentEpoch)) {
         deactivateLive();
