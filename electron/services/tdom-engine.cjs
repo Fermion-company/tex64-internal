@@ -1532,7 +1532,7 @@ class TdomEngineService {
     // While the document opens, the caret goes to the opening paper: the
     // engine prepares the paragraph it stands in (root file only).
     const paper = this.openingPaper;
-    if (paper && !paper.stopped && !this.opened && Number.isSafeInteger(Number(payload.offset))) {
+    if (paper && !paper.stopped && Number.isSafeInteger(Number(payload.offset))) {
       const { projectRoot, filePath } = paper.snapshot;
       const file = typeof payload.filePath === "string" && payload.filePath
         ? path.resolve(projectRoot, payload.filePath) : filePath;
