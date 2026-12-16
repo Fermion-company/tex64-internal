@@ -27,7 +27,9 @@ async function boundedRead(file, max) {
   } finally { await handle.close(); }
 }
 
-// The paper kept for the root file `rootPath`: { sha256, file } of its PDF.
+// The paper kept for the root file `rootPath`: { sha256, file, canon } of
+// its PDF. `canon`: the name its source map (paper.synctex.gz beside it) has
+// for the root file, null when it has the file's own.
 async function keptPaper(workDir, rootPath) {
   try {
     if (!workDir || !rootPath) return null;
@@ -35,7 +37,8 @@ async function keptPaper(workDir, rootPath) {
     const dir = path.join(await fs.promises.realpath(workDir), "reopen-state", "v" + SCHEMA, digest(real));
     const named = JSON.parse((await boundedRead(path.join(dir, "paper.json"), 65536)).toString("utf8"));
     if (named?.schema !== SCHEMA || named.file !== real || !HASH.test(named.pdf ?? "")) return null;
-    return { sha256: named.pdf, file: path.join(dir, "paper.pdf") };
+    const canon = typeof named.sync?.file === "string" && path.isAbsolute(named.sync.file) ? named.sync.file : null;
+    return { sha256: named.pdf, file: path.join(dir, "paper.pdf"), canon };
   } catch { return null; }
 }
 

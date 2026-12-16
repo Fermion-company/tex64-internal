@@ -267,7 +267,8 @@ export const createViewer = (deps) => {
                 ? { word: text(rawContext.word), prev: text(rawContext.prev), next: text(rawContext.next) }
                 : undefined;
             const fallbackGeneration = typeof (detail === null || detail === void 0 ? void 0 : detail.fallbackGeneration) === "number" ? detail.fallbackGeneration : undefined;
-            (_a = deps.onPdfReverseRequest) === null || _a === void 0 ? void 0 : _a.call(deps, { page, x, y, pdfPath, fallbackGeneration, ...(context ? { context } : {}) });
+            (_a = deps.onPdfReverseRequest) === null || _a === void 0 ? void 0 : _a.call(deps, { page, x, y, pdfPath, fallbackGeneration, ...(keptPdf ? { kept: true } : {}),
+                ...(context ? { context } : {}) });
             return;
         }
         if (payload.type === "ask-axiom") {

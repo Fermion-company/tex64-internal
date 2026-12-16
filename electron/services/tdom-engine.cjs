@@ -33,7 +33,7 @@ const { getPopplerRuntime } = require("./poppler-runtime.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
 const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
-const { firstPaper, OpeningPaper } = require("./tdom-opening-paper.cjs");
+const { firstPaper, keptPaper, OpeningPaper } = require("./tdom-opening-paper.cjs");
 const { LivePreviewWindow } = require("./live-preview-window.cjs");
 
 // Off the tdom dev default (4633) so a manually run `npm start` in the
@@ -320,7 +320,21 @@ class TdomEngineService {
     const rootPath = path.resolve(workspaceRoot, pdfPath.replace(/\.pdf$/i, ".tex"));
     if (!isWithin(workspaceRoot, rootPath)) return { ok: true };
     const { kept } = await this.firstPaper(rootPath);
+    // (the paper a click on that viewer is on: keptSourceMap)
+    this.keptShown = kept ? { rootPath, sha256: kept.sha256 } : null;
     return kept ? { ok: true, data: kept.bytes.toString("base64"), sha256: kept.sha256 } : { ok: true };
+  }
+
+  // The source map of the kept paper a viewer was given for `pdfPath` (the
+  // PDF beside the root, absolute), for a click on it: the last Build's map
+  // is of another paper. Null once another paper was kept in its place.
+  //   { pdf, canon, root }: the kept PDF (its map lies beside it), the name
+  //   that map has for the root file (null: the file's own), the root file
+  async keptSourceMap(pdfPath) {
+    const shown = this.keptShown;
+    if (!shown || typeof pdfPath !== "string" || shown.rootPath !== pdfPath.replace(/\.pdf$/i, ".tex")) return null;
+    const named = await keptPaper(this.workDir, shown.rootPath);
+    return named?.sha256 === shown.sha256 ? { pdf: named.file, canon: named.canon, root: shown.rootPath } : null;
   }
 
   // The chapter of a document past the limit that Live can still follow: the

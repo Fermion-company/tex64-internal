@@ -5,11 +5,22 @@ const MAX_CACHED_SOURCE_BYTES = 8 * 1024 * 1024;
 const MAX_CACHED_SOURCES = 64;
 
 module.exports = (SynctexService) => {
+  // A source map can name a file the workspace holds under another name: the
+  // paper the live preview kept calls its root by the engine's copy of it.
+  // The lines of `from` are then read from `to` (one such name at a time).
+  SynctexService.prototype.aliasSource = function (from, to) {
+    if (typeof from !== "string" || typeof to !== "string" || !from || !to) return;
+    this.sourceAlias = { from: this.normalizeComparePath(from) ?? path.resolve(from), to };
+  };
+
   SynctexService.prototype.getSourceLines = function (sourcePath) {
     if (!sourcePath || typeof sourcePath !== "string") {
       return null;
     }
-    const normalizedPath = this.normalizeComparePath(sourcePath) ?? path.resolve(sourcePath);
+    let normalizedPath = this.normalizeComparePath(sourcePath) ?? path.resolve(sourcePath);
+    if (this.sourceAlias?.from === normalizedPath) {
+      normalizedPath = this.normalizeComparePath(this.sourceAlias.to) ?? path.resolve(this.sourceAlias.to);
+    }
     let metadata = null;
     try {
       const stat = fs.statSync(normalizedPath);

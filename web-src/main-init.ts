@@ -185,6 +185,7 @@ export const initMain = () => {
           pdfPath: payload.pdfPath,
           context: payload.context,
           fallbackGeneration: payload.fallbackGeneration,
+          ...(payload.kept ? { kept: true } : {}),
         },
         true
       );
@@ -217,6 +218,7 @@ export const initMain = () => {
           pdfPath: payload.pdfPath,
           context: payload.context,
           fallbackGeneration: payload.fallbackGeneration,
+          ...(payload.kept ? { kept: true } : {}),
         },
         true
       );

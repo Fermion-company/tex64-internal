@@ -1,3 +1,5 @@
+const path = require("node:path");
+
 const createSynctexReverseHandler = (deps, resolvers) => {
   const { synctexService, sendToRenderer, ensureWorkspace, state } = deps;
   const { resolveWorkspacePathFromRoot, resolveWorkspaceRelativePath, resolveSynctexWorkspacePath } =
@@ -80,6 +82,24 @@ const createSynctexReverseHandler = (deps, resolvers) => {
       return;
     }
 
+    // The viewer shows the paper the live preview kept of this document's
+    // last session (tdom-opening-paper): that paper's own map answers, and
+    // the last Build's, which is of another paper, is never asked.
+    let kept = null;
+    if (message.kept === true) {
+      try { kept = await deps.getLiveEngine?.()?.keptSourceMap?.(pdfPath); } catch { kept = null; }
+      if (!requestIsCurrent()) {
+        sendToRenderer("synctex:reverseResult", withRequestId({ ok: false, stale: true, error: "The workspace changed." }));
+        return;
+      }
+      if (!kept) {
+        sendToRenderer("synctex:reverseResult", withRequestId({ ok: false, error: "SyncTeX could not resolve that spot." }));
+        return;
+      }
+      // (the lines its map numbers are the root file's)
+      if (kept.canon) synctexService.aliasSource?.(kept.canon, kept.root);
+    }
+
     const page = Number.parseInt(message.page, 10);
     const x = Number.parseFloat(message.x);
     const y = Number.parseFloat(message.y);
@@ -105,7 +125,7 @@ const createSynctexReverseHandler = (deps, resolvers) => {
       page,
       x,
       y,
-      pdfPath,
+      pdfPath: kept?.pdf ?? pdfPath,
       refineLines,
       allowExpandedOffsets,
       bypassHint,
@@ -141,8 +161,12 @@ const createSynctexReverseHandler = (deps, resolvers) => {
       return;
     }
 
+    // (the kept paper's map names the root file as the engine compiled it)
+    const keptRoot = (file) => kept?.canon && typeof file === "string" &&
+      path.basename(file) === path.basename(kept.canon) && !resolveWorkspaceRelativePath(rootPath, path.resolve(file))
+      ? kept.root : file;
     const resolveResultSourcePath = (candidate) => {
-      const workspaceResolved = resolveSynctexWorkspacePath(rootPath, candidate?.path);
+      const workspaceResolved = resolveSynctexWorkspacePath(rootPath, keptRoot(candidate?.path));
       if (!workspaceResolved) return null;
       return resolveWorkspaceRelativePath(rootPath, workspaceResolved) || null;
     };
@@ -199,7 +223,8 @@ const createSynctexReverseHandler = (deps, resolvers) => {
     // line-initial word and can land in another file via a page box.
     if (message.fallbackGeneration == null && message.context && typeof synctexService.refineReverseByText === "function") {
       try {
-        const refined = synctexService.refineReverseByText({ pdfPath, page, x, y, result, context: message.context });
+        const refined = synctexService.refineReverseByText({ pdfPath: reverseOptions.pdfPath, page, x, y,
+          result: kept ? { ...result, path: keptRoot(result.path) } : result, context: message.context });
         const refinedPath = refined ? resolveResultSourcePath(refined) : null;
         if (refined && refinedPath) {
           result = { ...result, path: refined.path, line: refined.line, column: 1, refinedByText: true };

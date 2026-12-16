@@ -172,6 +172,8 @@ export type ViewerDeps = {
     y: number;
     pdfPath: string | null;
     fallbackGeneration?: number;
+    // the paper clicked is the one the live preview kept (showKeptPdf)
+    kept?: boolean;
     context?: { word: string; prev: string | null; next: string | null };
   }) => void;
   onLiveRuntimeError?: (message: string | null) => void;
@@ -383,7 +385,8 @@ export const createViewer = (deps: ViewerDeps) => {
         ? { word: text(rawContext.word) as string, prev: text(rawContext.prev), next: text(rawContext.next) }
         : undefined;
       const fallbackGeneration = typeof detail?.fallbackGeneration === "number" ? detail.fallbackGeneration : undefined;
-      deps.onPdfReverseRequest?.({ page, x, y, pdfPath, fallbackGeneration, ...(context ? { context } : {}) });
+      deps.onPdfReverseRequest?.({ page, x, y, pdfPath, fallbackGeneration, ...(keptPdf ? { kept: true } : {}),
+        ...(context ? { context } : {}) });
       return;
     }
     if (payload.type === "ask-axiom") {
