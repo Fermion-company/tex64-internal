@@ -113,7 +113,14 @@ class OpeningPaper {
   caret(offset) {
     if (this.stopped || this.source === null || !Number.isSafeInteger(offset) || offset < 0) return;
     this.at = offset;
-    if (!this.post || !this.heard) return;
+    this.tellCaret();
+  }
+
+  // (a caret that came while a text was on its way is told once that text
+  // has been heard: send)
+  tellCaret() {
+    const offset = this.at;
+    if (this.stopped || !this.post || !this.heard || this.running || !Number.isSafeInteger(offset)) return;
     const { stream, seq } = this;
     clearTimeout(this.caretTimer);
     this.caretTimer = setTimeout(() => {
@@ -194,6 +201,7 @@ class OpeningPaper {
     finally {
       this.running = false;
       if (this.seq !== seq) this.schedule();
+      else this.tellCaret();
     }
   }
 

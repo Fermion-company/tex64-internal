@@ -1562,12 +1562,18 @@ export const createEditorSessionFileOps = (ctx) => {
             const waiting = state.pendingOpenRequests;
             // (the saved PDF's own first preview, still being read, gives way)
             state.pendingOpenRequests = waiting.filter(request => !request.firstPreview);
-            const can = canShowFirstPreview(group, path);
+            // (the pane already shows this manuscript's PDF, opened by hand: Live
+            // takes that paper over, and what it last showed stands there first;
+            // the tab stays the person's)
+            const own = group.currentFilePath === path && group.viewer.getViewerMode() === "pdf" &&
+                group.automaticPreviewPath !== path && !state.pendingOpenRequests.some(request => request.group === group.key);
+            const can = own || canShowFirstPreview(group, path);
             if (!can || !data) {
                 state.pendingOpenRequests = waiting;
                 return can;
             }
-            replaceFirstPreview(group, path);
+            if (!own)
+                replaceFirstPreview(group, path);
             setSplitViewEnabled(true);
             applyViewerFile(group, path, "kept-pdf", data, "application/pdf", undefined, true);
             return true;

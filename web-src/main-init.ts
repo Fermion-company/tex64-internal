@@ -925,7 +925,9 @@ export const initMain = () => {
       const right = editorSession.getEditorGroup("secondary");
       const path = right.viewer.getUnbuiltPdfPath();
       if (!path || right.currentFilePath !== path) return;
-      if (!switchingDocument && getWorkspaceFiles().includes(path)) editorSession.requestOpenFile(path, "secondary", true);
+      // (a tab the person opened is theirs: it shows its file again)
+      const byHand = right.automaticPreviewPath !== path;
+      if ((!switchingDocument || byHand) && getWorkspaceFiles().includes(path)) editorSession.requestOpenFile(path, "secondary", true);
       else editorSession.closeTab(right, path);
     },
     getLastBuildTarget: () => lastBuildMainFile,

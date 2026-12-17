@@ -856,7 +856,9 @@ export const initMain = () => {
                 const path = right.viewer.getUnbuiltPdfPath();
                 if (!path || right.currentFilePath !== path)
                     return;
-                if (!switchingDocument && getWorkspaceFiles().includes(path))
+                // (a tab the person opened is theirs: it shows its file again)
+                const byHand = right.automaticPreviewPath !== path;
+                if ((!switchingDocument || byHand) && getWorkspaceFiles().includes(path))
                     editorSession.requestOpenFile(path, "secondary", true);
                 else
                     editorSession.closeTab(right, path);

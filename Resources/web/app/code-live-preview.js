@@ -301,6 +301,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     // first, and without one the saved PDF is shown as before. (Main answers
     // from one small file when there is none.)
     let keptPendingFor = null;
+    // The document whose open has been announced and not yet answered: Live
+    // holds the viewer for it, with no paper of its own yet.
+    let openingFor = null;
     const offerKeptPaper = (key, target, saved) => {
         const root = target.workspaceRoot;
         if (!root || !(bridge === null || bridge === void 0 ? void 0 : bridge.keptPaper) || !(showKeptPaper === null || showKeptPaper === void 0 ? void 0 : showKeptPaper(target, null)))
@@ -314,7 +317,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             keptPendingFor = null;
             if (!active || firstPaperSession === key || ((_a = currentSession()) === null || _a === void 0 ? void 0 : _a.sessionKey) !== key)
                 return;
-            if ((kept === null || kept === void 0 ? void 0 : kept.data) && liveSessionKey !== key && showKeptPaper(target, kept.data))
+            if ((kept === null || kept === void 0 ? void 0 : kept.data) && (liveSessionKey !== key || openingFor === key) && showKeptPaper(target, kept.data))
                 firstPaperSession = key;
             else if (saved)
                 offerFirstPaper(key, target);
@@ -736,6 +739,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                 engineUrl = paper.url;
                 liveSessionKey = snapshot.sessionKey;
                 liveTarget = snapshot.target;
+                openingFor = snapshot.sessionKey;
                 distributeLive(engineUrl, liveGeneration);
             });
             try {
@@ -748,6 +752,8 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             }
             finally {
                 off === null || off === void 0 ? void 0 : off();
+                if (openingFor === snapshot.sessionKey)
+                    openingFor = null;
             }
             if (!(result === null || result === void 0 ? void 0 : result.ok))
                 failure = (result === null || result === void 0 ? void 0 : result.error) || "live preview push failed";

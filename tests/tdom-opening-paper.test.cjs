@@ -96,3 +96,25 @@ test("the mirror names the paper on screen once, and the text typed over it afte
     [2, "abcde", null, 3],
   ]);
 });
+
+test("a caret that moves while a text is on its way is told once that text has been heard", async () => {
+  const snapshot = { source: "abc", projectRoot: "/p", filePath: path.resolve("/p/main.tex") };
+  const paper = new OpeningPaper(snapshot, 7, () => {});
+  const posts = [];
+  let answer;
+  paper.post = body => {
+    posts.push(body);
+    return body.seq === 0 ? new Promise(resolve => { answer = () => resolve({ ready: true }); }) : Promise.resolve({ ready: true });
+  };
+  paper.caret(0);
+  paper.schedule();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  // (the first text, with the caret as it stood, has not been answered)
+  paper.caret(2);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(posts.map(p => [p.seq, p.caret]), [[0, 0]]);
+  answer();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  paper.stop();
+  assert.deepEqual(posts.map(p => [p.seq, p.caret]), [[0, 0], [undefined, 2]]);
+});

@@ -346,6 +346,9 @@ export const initCodeLivePreview = ({
   // first, and without one the saved PDF is shown as before. (Main answers
   // from one small file when there is none.)
   let keptPendingFor: string | null = null;
+  // The document whose open has been announced and not yet answered: Live
+  // holds the viewer for it, with no paper of its own yet.
+  let openingFor: string | null = null;
   const offerKeptPaper = (key: string, target: LivePreviewTarget, saved: boolean) => {
     const root = target.workspaceRoot;
     if (!root || !bridge?.keptPaper || !showKeptPaper?.(target, null)) return false;
@@ -355,7 +358,7 @@ export const initCodeLivePreview = ({
       if (keptPendingFor !== key) return;
       keptPendingFor = null;
       if (!active || firstPaperSession === key || currentSession()?.sessionKey !== key) return;
-      if (kept?.data && liveSessionKey !== key && showKeptPaper(target, kept.data)) firstPaperSession = key;
+      if (kept?.data && (liveSessionKey !== key || openingFor === key) && showKeptPaper(target, kept.data)) firstPaperSession = key;
       else if (saved) offerFirstPaper(key, target);
     });
     return true;
@@ -746,6 +749,7 @@ export const initCodeLivePreview = ({
         engineUrl = paper.url;
         liveSessionKey = snapshot.sessionKey;
         liveTarget = snapshot.target;
+        openingFor = snapshot.sessionKey;
         distributeLive(engineUrl, liveGeneration);
       });
       try {
@@ -754,7 +758,10 @@ export const initCodeLivePreview = ({
         // and the engine makes the paragraph there ready to be typed in.
         if (snapshot.sessionKey !== liveSessionKey) debouncedFocus();
         result = await pushing;
-      } finally { off?.(); }
+      } finally {
+        off?.();
+        if (openingFor === snapshot.sessionKey) openingFor = null;
+      }
       if (!result?.ok) failure = result?.error || "live preview push failed";
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
