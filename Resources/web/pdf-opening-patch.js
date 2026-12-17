@@ -5,8 +5,17 @@ import { FIRST_CODE, patchFontSet } from "./pdf-opening-font.mjs";
 // `shown()`: the hash of the PDF on screen (undefined while it is being
 // read, null when it cannot be). The rows are made for one paper, named by
 // its hash: they are painted on that paper and on no other.
-export function openingPatch(pdfViewer, eventBus, current, pending, shown) {
-  let active, frame, layer, mark, painted, latest, held;
+// `noticed()`: `waitingSince()` has changed (the toolbar's one mark shows it).
+export function openingPatch(pdfViewer, eventBus, current, pending, shown, noticed = () => {}) {
+  let active, frame, layer, painted, latest, held;
+  // Since when a text typed is missing from the paper; null when what was
+  // typed is on it; undefined when no surface of this paper's is held.
+  let since;
+  const tell = next => {
+    if (next === since) return;
+    since = next;
+    try { noticed(); } catch { /* the mark never stops a paint */ }
+  };
   // The outlines go through fillText as PDF.js's text does (pdf-opening-font.mjs):
   // a surface paints once its fonts are loaded, or as paths if they fail.
   // (one set a patch: a surface that only stops being pending keeps its seq)
@@ -57,22 +66,11 @@ export function openingPatch(pdfViewer, eventBus, current, pending, shown) {
   const clear = () => {
     cancelAnimationFrame(frame);
     layer?.remove();
-    mark?.remove();
     dropFonts([]);
-    active = layer = mark = painted = latest = held = null;
+    active = layer = painted = latest = held = null;
+    tell(undefined);
   };
-  const waiting = yes => {
-    if (!yes) {
-      mark?.remove();
-      mark = null;
-    } else if (!mark) {
-      mark = document.createElement("span");
-      mark.dataset.openingPending = "";
-      mark.setAttribute("aria-label", "ライブプレビュー未反映");
-      mark.style.cssText = "position:fixed;right:10px;top:48px;width:8px;height:8px;border-radius:50%;background:#ed3846;z-index:30;pointer-events:none";
-      document.body.append(mark);
-    }
-  };
+  const waiting = yes => tell(yes ? typeof since === "number" ? since : performance.now() : null);
   function paint() {
     if (!active || active !== current() || !pending() || shown() !== latest?.pdf) return clear();
     const surface = latest?.patch ? latest : painted;
@@ -208,5 +206,5 @@ export function openingPatch(pdfViewer, eventBus, current, pending, shown) {
       receive(s);
     } else if (latest && shown() !== latest.pdf) clear();
   }
-  return { clear, receive, refresh };
+  return { clear, receive, refresh, waitingSince: () => since };
 }

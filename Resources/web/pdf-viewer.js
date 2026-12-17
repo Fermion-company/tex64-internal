@@ -2585,7 +2585,9 @@ const initPdfViewer = () => {
     }, () => { paperHashes.set(doc, null); }).finally(() => opening.refresh());
     return undefined;
   };
-  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending, shownPaper);
+  let liveMarkAgain = null;
+  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending, shownPaper,
+    () => liveMarkAgain?.());
   const isLiveHeld = () => document.body.classList.contains("is-live-held");
   const hasLiveSession = () => isLive() || isLivePending() || isLiveHeld();
   const liveViewportSync = (viewport) => {
@@ -2697,7 +2699,14 @@ const initPdfViewer = () => {
     return true;
   };
   let liveStatusMark = null;
+  let liveMarkData = null;
+  // The static paper stands in for a Live one that has not been shown yet
+  // (a document being opened): the mark says "updating", and "behind" only
+  // for a text typed that the stand-in does not show (pdf-opening-patch.js).
+  const liveStandIn = () => isLivePending() && liveActivation && liveActivation.documentEpoch == null &&
+    liveFrame?.dataset.livePhase === "activation-pending" ? { waitingSince: opening.waitingSince() } : null;
   const renderLiveMark = (data) => {
+    liveMarkData = data;
     // The frame posts periodic snapshots even while idle; no UI timer or
     // animation is needed for the overload threshold.
     liveStatusMark = stepPdfLiveStatusMark(data?.status, {
@@ -2705,6 +2714,7 @@ const initPdfViewer = () => {
       now: performance.now(),
       presentationPending: isLivePending() || data?.presentationPending,
       appliedSrcRev: data?.srcRev,
+      standIn: liveStandIn(),
     });
     if (!liveMarkEl) return;
     const color = liveStatusMark.color;
@@ -2713,6 +2723,7 @@ const initPdfViewer = () => {
     liveMarkEl.setAttribute("aria-label", label);
     liveMarkEl.title = label;
   };
+  liveMarkAgain = () => renderLiveMark(liveMarkData);
   const reportLiveRuntimeError = (error) => {
     bridge?.postMessage?.({ type: "live-runtime-error", payload: error ?? null,
       generation: liveActivation?.generation, url: liveActivation?.url });
