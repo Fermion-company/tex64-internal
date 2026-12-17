@@ -1270,7 +1270,7 @@ class TdomEngineService {
     const requiresOpen = this.needsOpen(snapshot);
     this.openingPaper?.invalidate();
     this.openingPaper = null;
-    if (requiresOpen && this.openingPreview && onPaper && snapshot.projectRoot && !snapshot.overlays.size) {
+    if (requiresOpen && this.openingPreview && onPaper && snapshot.projectRoot) {
       const paper = this.openingPaper = new OpeningPaper(snapshot, payload.sync, withdrawn => {
         if (this.openingPaper === paper && generation === this.lifecycleGeneration && this.syncId === payload.sync) {
           onPaper({ sync: payload.sync, url: this.url, withdrawn: !!withdrawn });
@@ -1544,13 +1544,13 @@ class TdomEngineService {
 
   async focus(payload = {}) {
     // While the document opens, the caret goes to the opening paper: the
-    // engine prepares the paragraph it stands in (root file only).
+    // engine prepares the paragraph it stands in.
     const paper = this.openingPaper;
     if (paper && !paper.stopped && Number.isSafeInteger(Number(payload.offset))) {
       const { projectRoot, filePath } = paper.snapshot;
       const file = typeof payload.filePath === "string" && payload.filePath
         ? path.resolve(projectRoot, payload.filePath) : filePath;
-      if (file === filePath) paper.caret(Number(payload.offset));
+      paper.caret(Number(payload.offset), file === filePath ? null : file);
       return { ok: true, opening: true };
     }
     if (!this.isRunning() || this.state !== "ready" || !this.opened) {

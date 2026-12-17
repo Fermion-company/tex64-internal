@@ -118,3 +118,47 @@ test("a caret that moves while a text is on its way is told once that text has b
   paper.stop();
   assert.deepEqual(posts.map(p => [p.seq, p.caret]), [[0, 0], [undefined, 2]]);
 });
+
+test("a file other than the root goes with its text at the open, then with what is typed in it", async () => {
+  const root = path.resolve("/p/main.tex"), chapter = path.resolve("/p/ch/one.tex"), held = path.resolve("/p/ch/two.tex");
+  const snapshot = { source: "abc", projectRoot: "/p", filePath: root, overlays: new Map([[held, "held text"]]) };
+  const disk = { [chapter]: "saved text" };
+  const paper = new OpeningPaper(snapshot, 7, () => {}, file => disk[file] ?? "");
+  const posts = [];
+  paper.post = async body => { posts.push(JSON.parse(JSON.stringify(body))); return { ready: true }; };
+  const turn = () => new Promise(resolve => setTimeout(resolve, 5));
+  paper.schedule();
+  await turn();
+  // (a text the editor held at the open is the one the engine opened with)
+  assert.deepEqual(posts[0].others, [{ path: held, open: "held text", text: "held text" }]);
+  // the first keystroke names the file whole: until then it read as saved
+  paper.edit({ sync: 7, edits: [{ path: "ch/one.tex", full: "saved, text" }] });
+  await turn();
+  assert.deepEqual(posts[1].others, [{ path: chapter, open: "saved text", text: "saved, text" }]);
+  assert.equal(posts[1].source, "abc");
+  paper.edit({ sync: 7, edits: [{ path: "ch/one.tex", changes: [{ offset: 0, length: 5, text: "kept" }] }] });
+  await turn();
+  assert.deepEqual(posts[2].others, [{ path: chapter, text: "kept, text" }], "its open text is told once");
+  // the root typed in: the other files are not sent again
+  paper.edit({ sync: 7, edits: [{ path: "main.tex", changes: [{ offset: 3, length: 0, text: "d" }] }] });
+  await turn();
+  assert.deepEqual([posts[3].source, posts[3].others], ["abcd", undefined]);
+  // the caret in a file other than the root names it
+  paper.caret(4, chapter);
+  await turn();
+  assert.deepEqual([posts[4].caret, posts[4].file, posts[4].seq], [4, chapter, undefined]);
+  paper.caret(1);
+  await turn();
+  assert.deepEqual([posts[5].caret, posts[5].file], [1, undefined]);
+  // a text that is given up, or changes that fit no text held: nothing more is known
+  paper.edit({ sync: 7, edits: [{ path: "ch/one.tex", closed: true }] });
+  await turn();
+  assert.equal(posts.at(-1).source, null);
+  paper.stop();
+  const lost = new OpeningPaper({ ...snapshot, overlays: new Map() }, 7, () => {}, () => null);
+  lost.post = async body => { posts.push(body); return { ready: true }; };
+  lost.edit({ sync: 7, edits: [{ path: "ch/one.tex", full: "x" }] });
+  await turn();
+  assert.equal(posts.at(-1).source, null, "a file that cannot be read");
+  lost.stop();
+});

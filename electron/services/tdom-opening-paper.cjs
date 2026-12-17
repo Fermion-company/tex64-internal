@@ -73,13 +73,22 @@ async function firstPaper(workDir, rootPath, { preferSaved = false } = {}) {
 // The copy is best effort. It neither acknowledges edits nor supplies
 // offsets to the engine's authoritative stream.
 class OpeningPaper {
-  constructor(snapshot, sync, notify) {
+  // `saved(file)`: the text of a file as it is saved (nothing: no such file).
+  constructor(snapshot, sync, notify, saved = savedText) {
     this.stream = crypto.randomUUID();
     this.snapshot = snapshot;
     this.sync = sync;
     this.notify = notify;
     this.source = snapshot.source;
     this.seq = 0;
+    this.saved = saved;
+    // The files other than the root that the editor holds a text of: path
+    // to { open, text }, the text at the open (the one the engine opens
+    // with: the editor's when it was not saved, else the saved one) and
+    // the text now. The engine makes the first changes of a file the root
+    // reads from the two, as it does of the root.
+    this.others = new Map();
+    for (const [file, text] of snapshot.overlays ?? []) this.others.set(path.resolve(file), { open: text, text });
   }
 
   // `shown`: the hash of the PDF the viewer starts on (firstPaper).
@@ -91,14 +100,17 @@ class OpeningPaper {
     if (this.stopped || this.source === null || payload.sync !== this.sync) return;
     try {
       for (const item of payload.edits) {
-        if (item.closed || path.resolve(this.snapshot.projectRoot, item.path) !== this.snapshot.filePath) {
-          return this.invalidate();
+        const file = path.resolve(this.snapshot.projectRoot, item.path);
+        if (file !== this.snapshot.filePath) {
+          if (!this.other(file, item)) return this.invalidate();
+          continue;
         }
+        if (item.closed) return this.invalidate();
         if (typeof item.full === "string") this.source = item.full;
-        else for (const { offset, length, text } of item.changes) {
-          if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 ||
-              length < 0 || offset + length > this.source.length || typeof text !== "string") return this.invalidate();
-          this.source = this.source.slice(0, offset) + text + this.source.slice(offset + length);
+        else {
+          const text = spliced(this.source, item.changes);
+          if (text === null) return this.invalidate();
+          this.source = text;
         }
       }
       this.seq++;
@@ -106,27 +118,52 @@ class OpeningPaper {
     } catch { this.invalidate(); }
   }
 
+  // An edit to a file other than the root. False: its text is not known.
+  other(file, item) {
+    let held = this.others.get(file);
+    // (a text given up: the file reads as saved again, which is not followed)
+    if (item.closed) return !held;
+    if (typeof item.full === "string") {
+      if (!held) {
+        // The editor names a file whole when it is first typed in: until
+        // then it read as it is saved.
+        const open = this.saved(file);
+        if (typeof open !== "string") return false;
+        this.others.set(file, held = { open, text: open });
+      }
+      held.text = item.full;
+    } else {
+      const text = held ? spliced(held.text, item.changes) : null;
+      if (text === null) return false;
+      held.text = text;
+    }
+    held.changed = true;
+    return true;
+  }
+
   // Where the caret stands in the root file, before anything is typed
   // there: the engine prepares that paragraph. Not an edit, and never sent
   // again once it is one (the edit names its own paragraph). A caret the
   // engine is not ready to hear of yet goes with the first text it is sent.
-  caret(offset) {
+  // `file`: the file it stands in, when not the root.
+  caret(offset, file = null) {
     if (this.stopped || this.source === null || !Number.isSafeInteger(offset) || offset < 0) return;
     this.at = offset;
+    this.atFile = file ? path.resolve(file) : null;
     this.tellCaret();
   }
 
   // (a caret that came while a text was on its way is told once that text
   // has been heard: send)
   tellCaret() {
-    const offset = this.at;
+    const offset = this.at, file = this.atFile;
     if (this.stopped || !this.post || !this.heard || this.running || !Number.isSafeInteger(offset)) return;
     const { stream, seq } = this;
     clearTimeout(this.caretTimer);
     this.caretTimer = setTimeout(() => {
-      if (this.stopped || this.seq !== seq || this.at !== offset) return;
+      if (this.stopped || this.seq !== seq || this.at !== offset || this.atFile !== file) return;
       this.at = null;
-      this.post({ stream, caret: offset }).catch(() => { /* the keystroke makes its own way */ });
+      this.post({ stream, caret: offset, ...(file ? { file } : {}) }).catch(() => { /* the keystroke makes its own way */ });
     }, 0);
   }
 
@@ -164,8 +201,7 @@ class OpeningPaper {
     try {
       // For large books reuse the authoritative open request. Only the
       // changed span crosses the wire, even on the first preview.
-      const base = this.snapshot.source;
-      const pack = text => {
+      const pack = (text, base = this.snapshot.source) => {
         if (typeof text !== "string" || text.length * 2 <= limit) return text;
         let start = 0, a = base.length, b = text.length;
         while (start < a && start < b && base[start] === text[start]) start++;
@@ -173,16 +209,30 @@ class OpeningPaper {
         if ((b - start) * 2 > limit) return null;
         return { start, end: a, text: text.slice(start, b) };
       };
-      const at = Number.isSafeInteger(this.at) ? this.at : undefined;
-      const result = await this.post({ stream, seq, source: pack(source), proof: this.proof, caret: at });
+      const at = Number.isSafeInteger(this.at) ? this.at : undefined, atFile = this.atFile;
+      // A file other than the root goes with its text at the open the first
+      // time, and after that only when it has been typed in.
+      const told = [];
+      for (const [file, held] of this.others) {
+        if (held.told && !held.changed) continue;
+        told.push({ held, text: held.text,
+          item: { path: file, ...(held.told ? {} : { open: held.open }), text: pack(held.text, held.open) } });
+      }
+      const result = await this.post({ stream, seq, source: pack(source), proof: this.proof, caret: at,
+        ...(at !== undefined && atFile ? { file: atFile } : {}),
+        ...(told.length ? { others: told.map(t => t.item) } : {}) });
       if (this.stopped) return;
       if (result.waiting) {
         this.timer = setTimeout(() => this.send(), 50);
         return;
       }
+      for (const { held, text } of told) {
+        held.told = true;
+        if (held.text === text) held.changed = false;
+      }
       this.proof = null;
       this.heard = true;
-      if (this.at === at) this.at = null;
+      if (this.at === at && this.atFile === atFile) this.at = null;
       if (!result.ready) return this.stop();
       this.renew();
       if (seq === this.seq && this.notify) {
@@ -211,6 +261,28 @@ class OpeningPaper {
     clearTimeout(this.heartbeat);
     clearTimeout(this.caretTimer);
     this.source = this.proof = this.notify = this.withdraw = null;
+    this.others.clear();
   }
+}
+
+// `text` with the editor's changes [{ offset, length, text }], or null.
+function spliced(text, changes) {
+  if (!Array.isArray(changes)) return null;
+  for (const change of changes) {
+    const { offset, length } = change ?? {};
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 ||
+        offset + length > text.length || typeof change.text !== "string") return null;
+    text = text.slice(0, offset) + change.text + text.slice(offset + length);
+  }
+  return text;
+}
+
+// A file's text as it is saved; "" when there is no such file (a text the
+// editor holds that was never saved), null when it cannot be read.
+function savedText(file) {
+  try {
+    if (fs.statSync(file).size > paperLimit) return null;
+    return fs.readFileSync(file, "utf8");
+  } catch (error) { return error?.code === "ENOENT" ? "" : null; }
 }
 module.exports = { firstPaper, keptPaper, OpeningPaper };
