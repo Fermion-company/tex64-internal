@@ -17,7 +17,7 @@ npm run dev                 # renderer watch + Electron
 npm run electron:dev:fast   # renderer を再ビルドせず起動
 npm run web:build           # MathLive + renderer を生成
 npm run tdom:sync           # TDOM_ENGINE_DIR の engine を Resources/tdom-engine へ
-npm run deploy:local        # 再ビルドして /Applications/TeX64.app を差し替え
+npm run deploy:local        # 依存と同梱 engine を固定版にそろえ、再ビルドして /Applications/TeX64.app を差し替え
 ```
 
 - renderer のみの変更はリロード、main / preload は Electron を再起動。

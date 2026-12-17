@@ -2,7 +2,8 @@
 # tex64-local-deploy-hook
 #
 # Rebuilds the production bundle and refreshes /Applications/TeX64.app after
-# every commit. Installed by `npm run deploy:hooks` (which pins NODE_BIN below).
+# every commit in the main working tree (a commit in a linked worktree is
+# left alone). Installed by `npm run deploy:hooks` (which pins NODE_BIN below).
 # The build runs detached, so committing stays instant.
 #
 #   tail -f "$HOME/Library/Logs/tex64-local-deploy.log"   # watch a deploy
@@ -19,6 +20,12 @@ if [ ! -x "$NODE_BIN" ]; then
 fi
 if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
   echo "tex64 local deploy: node not found — skipping (run 'npm run deploy:hooks' to re-pin it)." >&2
+  exit 0
+fi
+
+# A linked worktree (`git worktree add`) holds work in progress, whatever
+# version of the script it has checked out: it never replaces the installed app.
+if [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" != "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then
   exit 0
 fi
 

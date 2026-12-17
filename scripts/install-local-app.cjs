@@ -8,6 +8,11 @@
 //   node scripts/install-local-app.cjs --skip-build  # install whatever is already in dist/
 //   node scripts/install-local-app.cjs --launch      # always start the app afterwards
 //   node scripts/install-local-app.cjs --from-hook   # git hook mode (lock, change filter, quiet)
+//   node scripts/install-local-app.cjs --keep-engine # package Resources/tdom-engine as it is
+//
+// Before packaging, node_modules are brought to what the lockfiles name and
+// Resources/tdom-engine to the commit release.yml pins (local-deploy-inputs.cjs),
+// so the installed app is this commit's and not what the checkout last held.
 //
 // There is no Developer ID identity on this machine, so electron-builder skips
 // signing and leaves a broken seal behind. We re-sign the bundle ad-hoc with the
@@ -17,6 +22,13 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const {
+  RELEASE_WORKFLOW,
+  inLinkedWorktree,
+  installDependencies,
+  lastCommitMovedEnginePin,
+  syncPinnedEngine,
+} = require("./local-deploy-inputs.cjs");
 
 const repoRoot = path.resolve(__dirname, "..");
 const APP_BASENAME = "TeX64.app";
@@ -43,6 +55,14 @@ const IRRELEVANT_PREFIXES = [
 ];
 const IRRELEVANT_FILES = ["TODO.md", "CLAUDE.md", "AGENTS.md", "README.md", "LICENSE", "vercel.json"];
 
+// Every folder whose node_modules goes into the bundle, with npm's arguments.
+const DEPENDENCIES = [
+  ["", ["ci", "--no-audit", "--no-fund"]],
+  ["services/tex64-ai", ["ci", "--no-audit", "--no-fund"]],
+  // As build-mathlive-fork.cjs installs them when they are absent.
+  ["web-src/math/fork", ["ci", "--silent", "--ignore-scripts"]],
+];
+
 const options = parseArgs(process.argv.slice(2));
 
 function parseArgs(argv) {
@@ -51,6 +71,7 @@ function parseArgs(argv) {
     launch: null, // null = relaunch only when it was running
     fromHook: false,
     force: false,
+    keepEngine: false,
     target: DEFAULT_TARGET,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -60,6 +81,7 @@ function parseArgs(argv) {
     else if (arg === "--no-launch") parsed.launch = false;
     else if (arg === "--from-hook") parsed.fromHook = true;
     else if (arg === "--force") parsed.force = true;
+    else if (arg === "--keep-engine") parsed.keepEngine = true;
     else if (arg === "--target" || arg.startsWith("--target=")) {
       const value = arg === "--target" ? argv[++i] : arg.slice("--target=".length);
       if (!value || value.startsWith("--")) throw new Error("--target requires an application bundle path");
@@ -166,6 +188,7 @@ function commitTouchesApp() {
   const files = diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
   if (files.length === 0) return false;
   return files.some((file) => {
+    if (file === RELEASE_WORKFLOW) return lastCommitMovedEnginePin(repoRoot);
     if (IRRELEVANT_FILES.includes(file)) return false;
     if (file.endsWith(".md") && !file.includes("/")) return false;
     return !IRRELEVANT_PREFIXES.some((prefix) => file.startsWith(prefix));
@@ -179,7 +202,15 @@ function packagedAppPath() {
   return path.join(repoRoot, "dist", dirName, APP_BASENAME);
 }
 
-function build() {
+async function build() {
+  for (const [dir, args] of DEPENDENCIES) {
+    installDependencies(path.join(repoRoot, dir), { args, run: runInherit, log });
+  }
+  if (options.keepEngine) {
+    log("keeping Resources/tdom-engine as it is (--keep-engine).");
+  } else if (!(await syncPinnedEngine({ repoRoot, log }))) {
+    log("Resources/tdom-engine already holds the pinned TDOM engine.");
+  }
   log("packaging production bundle (npm run electron:pack)…");
   runInherit("npm", ["run", "-s", "electron:pack"]);
 }
@@ -399,12 +430,12 @@ function install(sourceApp, target) {
 
 // ---------------------------------------------------------------- main
 
-function deployOnce() {
+async function deployOnce() {
   const target = options.target;
   checkInstallTarget(target);
   const sourceApp = packagedAppPath();
   if (!options.skipBuild) {
-    build();
+    await build();
   }
   if (!fs.existsSync(sourceApp)) {
     console.error(`ERROR: packaged app not found at ${sourceApp}. Run without --skip-build.`);
@@ -430,8 +461,16 @@ function deployOnce() {
   }
 }
 
-function main() {
+async function main() {
   requireMacOs();
+
+  // Sessions commit work in progress in linked worktrees (scratch checkouts of
+  // this repository). Only a commit in the main working tree stands for what
+  // the installed app should be; a worktree's build is installed by asking.
+  if (options.fromHook && !options.force && inLinkedWorktree(repoRoot)) {
+    log("commit in a linked worktree — skipping the local deploy (run `npm run deploy:local` there to install it).");
+    return;
+  }
 
   if (options.fromHook && !commitTouchesApp()) {
     log("commit touches no packaged files — skipping the local deploy.");
@@ -450,13 +489,13 @@ function main() {
   }
 
   try {
-    deployOnce();
+    await deployOnce();
     // A commit that landed while we were building queued a re-run.
     if (fs.existsSync(RERUN_FLAG)) {
       fs.rmSync(RERUN_FLAG, { force: true });
       log("a newer commit arrived during the build — deploying again.");
       options.skipBuild = false;
-      deployOnce();
+      await deployOnce();
     }
     log("done.");
   } finally {
@@ -464,4 +503,7 @@ function main() {
   }
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
