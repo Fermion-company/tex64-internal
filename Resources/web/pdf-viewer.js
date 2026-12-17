@@ -1,3 +1,4 @@
+import { openingPatch } from "./pdf-opening-patch.js";
 import { fallbackPaperEditor } from "./pdf-fallback-editor.js";
 import * as pdfjs from "./pdfjs/pdf.min.mjs";
 import {
@@ -2571,6 +2572,22 @@ const initPdfViewer = () => {
   let liveActivation = null;
   const isLive = () => document.body.classList.contains("is-live");
   const isLivePending = () => document.body.classList.contains("is-live-pending");
+  // The PDF on screen, by the hash of its bytes: read once per document,
+  // and only when the engine sends rows made for one paper.
+  const paperHashes = new WeakMap();
+  const shownPaper = () => {
+    const doc = state.doc;
+    if (!doc) return null;
+    if (paperHashes.has(doc)) return paperHashes.get(doc);
+    paperHashes.set(doc, undefined);
+    Promise.resolve().then(() => doc.getData()).then(data => crypto.subtle.digest("SHA-256", data)).then(bytes => {
+      paperHashes.set(doc, Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
+    }, () => { paperHashes.set(doc, null); }).finally(() => opening.refresh());
+    return undefined;
+  };
+  let liveMarkAgain = null;
+  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending, shownPaper,
+    () => liveMarkAgain?.());
   const isLiveHeld = () => document.body.classList.contains("is-live-held");
   const hasLiveSession = () => isLive() || isLivePending() || isLiveHeld();
   const liveViewportSync = (viewport) => {
@@ -2667,11 +2684,12 @@ const initPdfViewer = () => {
     // An explicit jump replaces any pending viewport handoff.
     liveViewportHandoff = null;
     if (!isLive()) {
-      // Live is still staging (a large document's first typeset can take
-      // minutes): the static PDF is the paper on screen, so move it now. Its
-      // scroll reaches the frame through the staging viewport mirror, as the
-      // reader's own scrolling does; nothing is replayed later over it.
+      // A quick opening frame can reveal its old page before the static
+      // scroll event reaches the mirror. Hold it at this Jump immediately.
+      cancelLiveReveal();
       pendingLiveSync = null;
+      liveViewportHandoff = viewportHandoff({ page: payload.page, x: 0, y: payload.y,
+        blockY: payload.y, blockHeight: 0, marker: false });
       applySync(payload);
       return true;
     }
@@ -2681,7 +2699,14 @@ const initPdfViewer = () => {
     return true;
   };
   let liveStatusMark = null;
+  let liveMarkData = null;
+  // The static paper stands in for a Live one that has not been shown yet
+  // (a document being opened): the mark says "updating", and "behind" only
+  // for a text typed that the stand-in does not show (pdf-opening-patch.js).
+  const liveStandIn = () => isLivePending() && liveActivation && liveActivation.documentEpoch == null &&
+    liveFrame?.dataset.livePhase === "activation-pending" ? { waitingSince: opening.waitingSince() } : null;
   const renderLiveMark = (data) => {
+    liveMarkData = data;
     // The frame posts periodic snapshots even while idle; no UI timer or
     // animation is needed for the overload threshold.
     liveStatusMark = stepPdfLiveStatusMark(data?.status, {
@@ -2689,6 +2714,7 @@ const initPdfViewer = () => {
       now: performance.now(),
       presentationPending: isLivePending() || data?.presentationPending,
       appliedSrcRev: data?.srcRev,
+      standIn: liveStandIn(),
     });
     if (!liveMarkEl) return;
     const color = liveStatusMark.color;
@@ -2697,6 +2723,7 @@ const initPdfViewer = () => {
     liveMarkEl.setAttribute("aria-label", label);
     liveMarkEl.title = label;
   };
+  liveMarkAgain = () => renderLiveMark(liveMarkData);
   const reportLiveRuntimeError = (error) => {
     bridge?.postMessage?.({ type: "live-runtime-error", payload: error ?? null,
       generation: liveActivation?.generation, url: liveActivation?.url });
@@ -2757,6 +2784,7 @@ const initPdfViewer = () => {
     // frame that is about to be navigated to about:blank.
     liveActivationSequence += 1;
     cancelLiveReveal();
+    opening.clear();
     liveActivation = null;
     resetLiveMark();
     liveSurfaceOwned = false;
@@ -3073,6 +3101,7 @@ const initPdfViewer = () => {
         }
         // Both mutations happen in one task. The already-painted iframe
         // replaces the opaque pdf.js cover on this compositor commit.
+        opening.clear();
         document.body.classList.remove("is-live-pending");
         document.body.classList.add("is-live");
         discardRetainedPaper();
@@ -3260,6 +3289,7 @@ const initPdfViewer = () => {
     deferredStaticFlushToken += 1;
     const id = `${Date.now().toString(36)}-${(++liveActivationSequence).toString(36)}`;
     cancelLiveReveal();
+    opening.clear();
     liveActivation = {
       id,
       url,
@@ -3351,6 +3381,13 @@ const initPdfViewer = () => {
     const data = event.data;
     if (!data || data.source !== "tdom-embed" || !hasLiveSession()) return;
     if (!liveActivation || data.activationId !== liveActivation.id) return;
+    if (data.action === "opening-patch") return opening.receive(data.surface);
+    if (data.action === "opening-failed") {
+      if (Number(data.documentEpoch) === Number(liveActivation.pendingDocumentEpoch ?? liveActivation.documentEpoch)) {
+        deactivateLive();
+      }
+      return;
+    }
     if (data.action === "reset-pending") {
       if (isLiveHeld()) {
         const documentEpoch = Number(data.documentEpoch);

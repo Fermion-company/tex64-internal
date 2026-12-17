@@ -71,7 +71,7 @@ const isPlainTypedChange = (event) => {
         typeof ((_a = event.changes[0]) === null || _a === void 0 ? void 0 : _a.text) === "string" && PLAIN_TYPED_TEXT_RE.test(event.changes[0].text);
 };
 const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins)$/i;
-export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, closeFirstPaper, }) => {
+export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, showKeptPaper, closeFirstPaper, }) => {
     var _a, _b;
     // The document the live paper follows, decided like a Build: a file that is
     // a document itself (\documentclass … \begin{document}) is its own root even
@@ -280,6 +280,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     let firstPaperInWindow = false;
     const retireFirstPaper = (switchingDocument) => {
         var _a;
+        keptPendingFor = null;
         closeFirstPaper(switchingDocument);
         if (firstPaperInWindow)
             void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.setUnbuiltWindow) === null || _a === void 0 ? void 0 : _a.call(bridge, null).catch(() => { }));
@@ -294,6 +295,34 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         firstPaperInWindow = showFirstPaper(target) === "window";
         if (firstPaperInWindow)
             void ((_a = bridge === null || bridge === void 0 ? void 0 : bridge.setUnbuiltWindow) === null || _a === void 0 ? void 0 : _a.call(bridge, target).catch(() => { }));
+    };
+    // The paper the engine kept of this document when it was last open (what
+    // Live last showed) stands in until this session's is ready: asked for
+    // first, and without one the saved PDF is shown as before. (Main answers
+    // from one small file when there is none.)
+    let keptPendingFor = null;
+    // The document whose open has been announced and not yet answered: Live
+    // holds the viewer for it, with no paper of its own yet.
+    let openingFor = null;
+    const offerKeptPaper = (key, target, saved) => {
+        const root = target.workspaceRoot;
+        if (!root || !(bridge === null || bridge === void 0 ? void 0 : bridge.keptPaper) || !(showKeptPaper === null || showKeptPaper === void 0 ? void 0 : showKeptPaper(target, null)))
+            return false;
+        keptPendingFor = key;
+        void bridge.keptPaper({ workspaceRoot: root, pdfPath: target.pdfPath }).catch(() => null).then(kept => {
+            var _a;
+            // (the document was left, or its Live came first: nothing to stand in for)
+            if (keptPendingFor !== key)
+                return;
+            keptPendingFor = null;
+            if (!active || firstPaperSession === key || ((_a = currentSession()) === null || _a === void 0 ? void 0 : _a.sessionKey) !== key)
+                return;
+            if ((kept === null || kept === void 0 ? void 0 : kept.data) && (liveSessionKey !== key || openingFor === key) && showKeptPaper(target, kept.data))
+                firstPaperSession = key;
+            else if (saved)
+                offerFirstPaper(key, target);
+        });
+        return true;
     };
     const cursorOffset = (editor) => {
         var _a, _b, _c, _d, _e, _f;
@@ -673,6 +702,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     };
     // One full push: the snapshot goes now, in order with the edits around it.
     const sendPush = async (snapshot, releaseBuildView) => {
+        var _a;
         if (!(bridge === null || bridge === void 0 ? void 0 : bridge.push))
             return;
         sync += 1;
@@ -693,7 +723,38 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         let result = null;
         let failure = null;
         try {
-            result = await bridge.push({ ...snapshot.payload, sync: pushSync });
+            const off = (_a = bridge.onOpeningPaper) === null || _a === void 0 ? void 0 : _a.call(bridge, paper => {
+                if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
+                    pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView)
+                    return;
+                if (paper.withdrawn) {
+                    if (engineUrl === paper.url && liveSessionKey === snapshot.sessionKey) {
+                        engineUrl = null;
+                        distributeLive(null, ++liveGeneration);
+                    }
+                    return;
+                }
+                if (engineUrl !== paper.url || liveSessionKey !== snapshot.sessionKey)
+                    liveGeneration += 1;
+                engineUrl = paper.url;
+                liveSessionKey = snapshot.sessionKey;
+                liveTarget = snapshot.target;
+                openingFor = snapshot.sessionKey;
+                distributeLive(engineUrl, liveGeneration);
+            });
+            try {
+                const pushing = bridge.push({ ...snapshot.payload, sync: pushSync });
+                // A document being opened: where the caret stands in it goes along,
+                // and the engine makes the paragraph there ready to be typed in.
+                if (snapshot.sessionKey !== liveSessionKey)
+                    debouncedFocus();
+                result = await pushing;
+            }
+            finally {
+                off === null || off === void 0 ? void 0 : off();
+                if (openingFor === snapshot.sessionKey)
+                    openingFor = null;
+            }
             if (!(result === null || result === void 0 ? void 0 : result.ok))
                 failure = (result === null || result === void 0 ? void 0 : result.error) || "live preview push failed";
         }
@@ -879,8 +940,11 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         // from the one it typeset; that push carries the release.
         const changedSinceBuild = Boolean(builtSnapshot) && (sourceRefreshPending ||
             session.sessionKey !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.sessionKey) || sourceEditVersion !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.editVersion));
-        if (session.target && firstPaperSession !== session.sessionKey && (hasSavedPaper === null || hasSavedPaper === void 0 ? void 0 : hasSavedPaper(session.target))) {
-            offerFirstPaper(session.sessionKey, session.target);
+        if (session.target && firstPaperSession !== session.sessionKey && keptPendingFor !== session.sessionKey) {
+            const saved = Boolean(hasSavedPaper === null || hasSavedPaper === void 0 ? void 0 : hasSavedPaper(session.target));
+            const asked = sessionChanged && !usingPdf() && offerKeptPaper(session.sessionKey, session.target, saved);
+            if (saved && !asked)
+                offerFirstPaper(session.sessionKey, session.target);
         }
         queuedSessionKey = session.sessionKey;
         // For long books, main selects the chapter by the active path.

@@ -172,6 +172,8 @@ export type ViewerDeps = {
     y: number;
     pdfPath: string | null;
     fallbackGeneration?: number;
+    // the paper clicked is the one the live preview kept (showKeptPdf)
+    kept?: boolean;
     context?: { word: string; prev: string | null; next: string | null };
   }) => void;
   onLiveRuntimeError?: (message: string | null) => void;
@@ -205,6 +207,9 @@ export const createViewer = (deps: ViewerDeps) => {
   let pdfViewerReady = false;
   let pdfViewerPath: string | null = null;
   let savedPdfRemoved = false;
+  // The PDF shown is the paper the engine kept of the manuscript, not the
+  // file the tab is named after (showKeptPdf).
+  let keptPdf = false;
   let pdfWorkspaceRoot: string | null = null;
   let pendingPdfSync: PdfSyncPayload | null = null;
   let pdfBuildPreview: PdfBuildPreviewState | null = null;
@@ -380,7 +385,8 @@ export const createViewer = (deps: ViewerDeps) => {
         ? { word: text(rawContext.word) as string, prev: text(rawContext.prev), next: text(rawContext.next) }
         : undefined;
       const fallbackGeneration = typeof detail?.fallbackGeneration === "number" ? detail.fallbackGeneration : undefined;
-      deps.onPdfReverseRequest?.({ page, x, y, pdfPath, fallbackGeneration, ...(context ? { context } : {}) });
+      deps.onPdfReverseRequest?.({ page, x, y, pdfPath, fallbackGeneration, ...(keptPdf ? { kept: true } : {}),
+        ...(context ? { context } : {}) });
       return;
     }
     if (payload.type === "ask-axiom") {
@@ -588,7 +594,7 @@ export const createViewer = (deps: ViewerDeps) => {
     }
   };
 
-  const showPdfViewer = (path: string, data?: string, mimeType?: string, preserveFocus = false) => {
+  const showPdfViewer = (path: string, data?: string, mimeType?: string, preserveFocus = false, kept = false) => {
     if (!data || !(deps.editorViewerPdf instanceof HTMLIFrameElement)) {
       showUnsupportedViewer();
       return;
@@ -596,6 +602,7 @@ export const createViewer = (deps: ViewerDeps) => {
     try {
       const url = buildViewerBlobUrl(data, mimeType ?? "application/pdf");
       savedPdfRemoved = false;
+      keptPdf = kept;
       pdfViewerPath = path;
       pdfWorkspaceRoot = activePdfWorkspace;
       ensurePdfFrame();
@@ -622,9 +629,15 @@ export const createViewer = (deps: ViewerDeps) => {
     }
   };
 
+  // First paper of a manuscript whose last session's paper the engine kept.
+  // Like the unbuilt one, it stands for the tab's PDF without being that
+  // file: turning Live off reads the saved PDF again, or closes the tab.
+  const showKeptPdf = (path: string, data?: string) => showPdfViewer(path, data, "application/pdf", true, true);
+
   // First paper of a manuscript. Its PDF name identifies the tab, but
   // nothing on disk exists to open. Keep keyboard focus in the source.
   const showUnbuiltPdf = (path: string) => {
+    keptPdf = false;
     clearViewerContent();
     pdfViewerPath = path;
     pdfWorkspaceRoot = activePdfWorkspace;
@@ -689,8 +702,9 @@ export const createViewer = (deps: ViewerDeps) => {
     showImageViewer,
     showPdfViewer,
     showUnbuiltPdf,
+    showKeptPdf,
     markSavedPdfRemoved: () => { savedPdfRemoved = true; },
-    getUnbuiltPdfPath: () => viewerMode === "pdf" && (!viewerBlobUrl || savedPdfRemoved) ? pdfViewerPath : null,
+    getUnbuiltPdfPath: () => viewerMode === "pdf" && (!viewerBlobUrl || savedPdfRemoved || keptPdf) ? pdfViewerPath : null,
     showFallbackPreview,
     showUnsupportedViewer,
     setViewerMode,

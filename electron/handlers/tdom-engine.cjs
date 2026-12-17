@@ -90,7 +90,10 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
     }
     return { ok: true };
   });
-  ipcMain.handle("tex64:tdom:push", (_event, payload) => result(() => getTdomEngineService().push(payload)));
+  ipcMain.handle("tex64:tdom:push", (event, payload) => result(() => getTdomEngineService().push(payload,
+    ownsMainRenderer(event) ? paper => sendToRenderer("preview:openingPaper", paper) : null)));
+  ipcMain.handle("tex64:tdom:kept-paper", (event, payload) => ownsMainRenderer(event)
+    ? result(() => getTdomEngineService().keptFirstPaper(payload)) : { ok: false });
   // Keystrokes: called in the order the renderer sends them, and each is on
   // its way to the engine before the next is handled (edit never awaits first).
   ipcMain.handle("tex64:tdom:edit", (event, payload) => ownsMainRenderer(event)

@@ -85,12 +85,18 @@ class LivePreviewPageLimit {
   async buildPages(rootPath, cachedPaper = null) {
     const papers = [/\.tex$/i.test(rootPath) ? rootPath.replace(/\.tex$/i, ".pdf") : null, cachedPaper]
       .filter((pdfPath) => typeof pdfPath === "string" && pdfPath);
-    let newest = null;
-    for (const pdfPath of papers) {
-      const entry = await this.paperPages(pdfPath);
-      if (entry && (!newest || entry.mtimeMs > newest.mtimeMs)) newest = entry;
+    // Prefer the newest readable paper. Loading pdf.js in a second
+    // worker to count an older copy blocks the opening preview.
+    const candidates = await Promise.all(papers.map(async file => {
+      try { return { file, time: (await this.stat(file)).mtimeMs }; }
+      catch { return { file, time: -Infinity }; }
+    }));
+    candidates.sort((a, b) => b.time - a.time);
+    for (const { file } of candidates) {
+      const entry = await this.paperPages(file);
+      if (entry) return entry;
     }
-    return newest;
+    return null;
   }
 
   async paperPages(pdfPath) {

@@ -52,11 +52,16 @@ export type PdfLiveStatusMark = {
 /** One snapshot step; the caller owns the clock and resets on document changes. */
 export const stepPdfLiveStatusMark = (
   status: PdfLiveEngineStatus | null | undefined,
-  { previous, now, presentationPending, appliedSrcRev }: {
+  { previous, now, presentationPending, appliedSrcRev, standIn }: {
     previous?: PdfLiveStatusMark | null;
     now: number;
     presentationPending?: boolean;
     appliedSrcRev?: number;
+    // A paper stands in while the Live one is made for the first time (a
+    // document being opened). `waitingSince`: since when something typed is
+    // missing from it, null when what was typed is on it, undefined when
+    // nothing is known to have been typed.
+    standIn?: { waitingSince?: number | null } | null;
   }
 ): PdfLiveStatusMark => {
   const revision = (value: unknown): number | null =>
@@ -78,6 +83,18 @@ export const stepPdfLiveStatusMark = (
   const behindSince = behind ? progressed ? now : previous?.behindSince ?? now : null;
   const currentError = Boolean(status?.canonical?.error) && srcRev !== null &&
     revision(status?.canonical?.errorRev) === srcRev;
+  if (standIn) {
+    // Nothing has been drawn late: the paper is being made. Only a text
+    // typed and not shown on the stand-in for the named time is behind.
+    const waited = typeof standIn.waitingSince === "number" &&
+      now - standIn.waitingSince >= PDF_LIVE_BEHIND_THRESHOLD_MS;
+    return {
+      color: status?.up === false || currentError || waited ? "red" : "orange",
+      srcRev,
+      drawnRev: null,
+      behindSince: null,
+    };
+  }
   const overloaded = behindSince !== null && now - behindSince >= PDF_LIVE_BEHIND_THRESHOLD_MS;
   const working = !status || status.busy || status.render?.queued?.length || status.render?.active?.length ||
     status.render?.pumping || status.cold?.pending?.length || status.shipping?.retry?.state === "booting" ||

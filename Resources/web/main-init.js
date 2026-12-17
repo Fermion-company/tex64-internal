@@ -152,6 +152,7 @@ export const initMain = () => {
                     pdfPath: payload.pdfPath,
                     context: payload.context,
                     fallbackGeneration: payload.fallbackGeneration,
+                    ...(payload.kept ? { kept: true } : {}),
                 }, true);
             },
             onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("primary", message),
@@ -181,6 +182,7 @@ export const initMain = () => {
                     pdfPath: payload.pdfPath,
                     context: payload.context,
                     fallbackGeneration: payload.fallbackGeneration,
+                    ...(payload.kept ? { kept: true } : {}),
                 }, true);
             },
             onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("secondary", message),
@@ -841,13 +843,22 @@ export const initMain = () => {
                     return "window";
                 editorSession.openFirstPreview(target.pdfPath, getWorkspaceFiles().includes(target.pdfPath));
             },
+            showKeptPaper: (target, data) => {
+                if (!(target === null || target === void 0 ? void 0 : target.workspaceRoot) || target.workspaceRoot !== getWorkspaceRootKey())
+                    return false;
+                if (settingsUi.getPdfViewerMode() === "window")
+                    return false;
+                return editorSession.openKeptPreview(target.pdfPath, data);
+            },
             closeFirstPaper: (switchingDocument) => {
                 editorSession.cancelPendingFirstPreview();
                 const right = editorSession.getEditorGroup("secondary");
                 const path = right.viewer.getUnbuiltPdfPath();
                 if (!path || right.currentFilePath !== path)
                     return;
-                if (!switchingDocument && getWorkspaceFiles().includes(path))
+                // (a tab the person opened is theirs: it shows its file again)
+                const byHand = right.automaticPreviewPath !== path;
+                if ((!switchingDocument || byHand) && getWorkspaceFiles().includes(path))
                     editorSession.requestOpenFile(path, "secondary", true);
                 else
                     editorSession.closeTab(right, path);

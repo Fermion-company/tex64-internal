@@ -112,3 +112,25 @@ test("a new document or rolled-back revision starts a fresh lag clock", () => {
   assert.equal(step(status, { ...options, previous }).behindSince, 60000);
   assert.equal(step(idle, { ...options, previous: null }).color, "orange");
 });
+
+test("a paper standing in for a document being opened is orange, and red only for a typed text it has not shown", () => {
+  const opening = { up: true, busy: true, srcRev: 0, rev: 0, canonical: { rev: 0 } };
+  const at = (now, waitingSince, previous = null) =>
+    step(opening, { now, previous, presentationPending: true, appliedSrcRev: 0, standIn: { waitingSince } });
+  // nothing typed: however long the open takes
+  let mark = at(0, undefined);
+  mark = at(60000, undefined, mark);
+  assert.equal(mark.color, "orange");
+  assert.equal(mark.behindSince, null);
+  // what was typed is on the paper
+  assert.equal(at(60000, null, mark).color, "orange");
+  // typed and not shown: red at the named threshold, not before
+  assert.equal(at(1000 + threshold - 1, 1000, mark).color, "orange");
+  assert.equal(at(1000 + threshold, 1000, mark).color, "red");
+  // shown after all: orange again
+  assert.equal(at(1000 + threshold + 1, null, mark).color, "orange");
+  assert.equal(step({ up: false }, { now: 0, presentationPending: true, standIn: {} }).color, "red");
+  // the Live paper takes over with a fresh clock
+  const live = step({ ...idle, busy: false }, { ...presented, now: 70000, previous: mark });
+  assert.equal(live.color, "green");
+});

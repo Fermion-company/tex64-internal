@@ -185,6 +185,7 @@ export const initMain = () => {
           pdfPath: payload.pdfPath,
           context: payload.context,
           fallbackGeneration: payload.fallbackGeneration,
+          ...(payload.kept ? { kept: true } : {}),
         },
         true
       );
@@ -217,6 +218,7 @@ export const initMain = () => {
           pdfPath: payload.pdfPath,
           context: payload.context,
           fallbackGeneration: payload.fallbackGeneration,
+          ...(payload.kept ? { kept: true } : {}),
         },
         true
       );
@@ -913,12 +915,19 @@ export const initMain = () => {
       if (settingsUi.getPdfViewerMode() === "window") return "window";
       editorSession.openFirstPreview(target.pdfPath, getWorkspaceFiles().includes(target.pdfPath));
     },
+    showKeptPaper: (target, data) => {
+      if (!target?.workspaceRoot || target.workspaceRoot !== getWorkspaceRootKey()) return false;
+      if (settingsUi.getPdfViewerMode() === "window") return false;
+      return editorSession.openKeptPreview(target.pdfPath, data);
+    },
     closeFirstPaper: (switchingDocument) => {
       editorSession.cancelPendingFirstPreview();
       const right = editorSession.getEditorGroup("secondary");
       const path = right.viewer.getUnbuiltPdfPath();
       if (!path || right.currentFilePath !== path) return;
-      if (!switchingDocument && getWorkspaceFiles().includes(path)) editorSession.requestOpenFile(path, "secondary", true);
+      // (a tab the person opened is theirs: it shows its file again)
+      const byHand = right.automaticPreviewPath !== path;
+      if ((!switchingDocument || byHand) && getWorkspaceFiles().includes(path)) editorSession.requestOpenFile(path, "secondary", true);
       else editorSession.closeTab(right, path);
     },
     getLastBuildTarget: () => lastBuildMainFile,
