@@ -71,3 +71,20 @@ jobs:
       - name: Start the engine as the app does and type
         shell: pwsh
         run: node scripts/check-live-preview-engine.cjs
+
+  # Kept copies of an interrupted save: how they are written, shown and
+  # cleared on Windows (#153). The notice's look still needs a person.
+  kept-copy:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dependencies
+        run: npm ci
+      - name: Browser for the notice check
+        run: npx playwright install chromium
+      - name: Kept copy checks
+        run: node --test tests/project-file-recovery.test.cjs tests/kept-copy-notice.test.cjs tests/file-manager-label.test.cjs

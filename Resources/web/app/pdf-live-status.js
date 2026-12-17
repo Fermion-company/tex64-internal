@@ -1,6 +1,6 @@
 export const PDF_LIVE_BEHIND_THRESHOLD_MS = 3000;
 /** One snapshot step; the caller owns the clock and resets on document changes. */
-export const stepPdfLiveStatusMark = (status, { previous, now, presentationPending, appliedSrcRev }) => {
+export const stepPdfLiveStatusMark = (status, { previous, now, presentationPending, appliedSrcRev, standIn }) => {
     var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v;
     const revision = (value) => Number.isInteger(value) && Number(value) >= 0 ? Number(value) : null;
     const source = revision(status === null || status === void 0 ? void 0 : status.srcRev);
@@ -21,6 +21,18 @@ export const stepPdfLiveStatusMark = (status, { previous, now, presentationPendi
     const behindSince = behind ? progressed ? now : (_b = previous === null || previous === void 0 ? void 0 : previous.behindSince) !== null && _b !== void 0 ? _b : now : null;
     const currentError = Boolean((_c = status === null || status === void 0 ? void 0 : status.canonical) === null || _c === void 0 ? void 0 : _c.error) && srcRev !== null &&
         revision((_d = status === null || status === void 0 ? void 0 : status.canonical) === null || _d === void 0 ? void 0 : _d.errorRev) === srcRev;
+    if (standIn) {
+        // Nothing has been drawn late: the paper is being made. Only a text
+        // typed and not shown on the stand-in for the named time is behind.
+        const waited = typeof standIn.waitingSince === "number" &&
+            now - standIn.waitingSince >= PDF_LIVE_BEHIND_THRESHOLD_MS;
+        return {
+            color: (status === null || status === void 0 ? void 0 : status.up) === false || currentError || waited ? "red" : "orange",
+            srcRev,
+            drawnRev: null,
+            behindSince: null,
+        };
+    }
     const overloaded = behindSince !== null && now - behindSince >= PDF_LIVE_BEHIND_THRESHOLD_MS;
     const working = !status || status.busy || ((_f = (_e = status.render) === null || _e === void 0 ? void 0 : _e.queued) === null || _f === void 0 ? void 0 : _f.length) || ((_h = (_g = status.render) === null || _g === void 0 ? void 0 : _g.active) === null || _h === void 0 ? void 0 : _h.length) ||
         ((_j = status.render) === null || _j === void 0 ? void 0 : _j.pumping) || ((_l = (_k = status.cold) === null || _k === void 0 ? void 0 : _k.pending) === null || _l === void 0 ? void 0 : _l.length) || ((_o = (_m = status.shipping) === null || _m === void 0 ? void 0 : _m.retry) === null || _o === void 0 ? void 0 : _o.state) === "booting" ||

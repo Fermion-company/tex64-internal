@@ -4,7 +4,7 @@
 // the OS cannot identify, and exclusive creation without hard links.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { execFileSync, fork } = require("node:child_process");
+const { execFileSync, fork, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { once } = require("node:events");
 const fs = require("node:fs");
@@ -13,13 +13,21 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
-  writeProjectFile, isStagingName, ownerGone,
+  writeProjectFile, withProjectFileWrites, isStagingName, ownerGone,
 } = require("../electron/services/project-file-writes.cjs");
 
 const mac = process.platform === "darwin";
 const uuid = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
 
-if (process.argv[2] === "crash-child") {
+if (process.argv[2] === "hold-child") {
+  // Holds one file's write lock, as another TeX64 process saving it does,
+  // until it is told to let go.
+  const { file, locks } = JSON.parse(process.argv[3]);
+  withProjectFileWrites([file], () => new Promise((resolve) => {
+    process.on("message", (message) => { if (message === "release") resolve(); });
+    process.send({ held: true });
+  }), { directory: () => locks }).then(() => process.disconnect());
+} else if (process.argv[2] === "crash-child") {
   // Saves one file and kills itself (SIGKILL: no cleanup runs) at the chosen
   // file-system step: before it, after it, or halfway through a write.
   const { file, content, locks, step, name, mode } = JSON.parse(process.argv[3]);
@@ -106,7 +114,8 @@ if (process.argv[2] === "crash-child") {
           await fsp.chmod(doc, 0o640);
           // A second link keeps the save in place on every platform.
           await fsp.link(doc, alias);
-          const inode = (await fsp.stat(doc)).ino;
+          // Windows keeps only the read-only bit, so it reads back as 0o666.
+          const { ino: inode, mode: fileMode } = await fsp.stat(doc);
           const done = await interrupt({ file: doc, content: after, locks: f.locks, step, mode });
           const where = `${mode} step ${step}`;
           assert.ok(step < 200, "the save never completed");
@@ -127,7 +136,7 @@ if (process.argv[2] === "crash-child") {
           assert.equal(await fsp.readFile(alias, "utf8"), opened, where);
           const stat = await fsp.stat(doc);
           assert.equal(stat.ino, inode, where);
-          assert.equal(stat.mode & 0o777, 0o640, where);
+          assert.equal(stat.mode & 0o777, fileMode & 0o777, where);
           assert.deepEqual(await leftovers(f.root), [], where);
         }
       }
@@ -184,15 +193,301 @@ if (process.argv[2] === "crash-child") {
     assert.equal((await leftovers(f.root)).length, 1, "both versions stay available");
   });
 
-  const fileHandlers = (workspace, replies) => {
+  test("a recovery file kept for a file since replaced goes once that file holds its old or new version again (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    const other = path.join(f.root, "other.tex");
+    const old = "old version with a long tail\n".repeat(20);
+    await fsp.writeFile(doc, old);
+    await fsp.link(doc, path.join(f.base, "alias.tex"));
+    assert.equal(await interrupt({ file: doc, content: "new\n", locks: f.locks, name: "truncate", mode: "before" }), null);
+    // A sync client puts its own copy in place (a new inode), holding neither version.
+    const replace = async (text) => {
+      const temporary = path.join(f.root, ".doc.sync");
+      await fsp.writeFile(temporary, text);
+      await fsp.rename(temporary, doc);
+    };
+    await replace("written elsewhere\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "written elsewhere\n");
+    assert.equal((await leftovers(f.root)).length, 1, "it may hold the only copy of both versions");
+    // another file of the folder with those very bytes says nothing about doc.tex
+    await fsp.writeFile(other, "new\n");
+    assert.equal(await f.workspace.readFile("other.tex"), "new\n");
+    assert.equal((await leftovers(f.root)).length, 1);
+    // the file holds the save's text again: nothing is left only there
+    await replace("new\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "new\n");
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  // A save killed in place, then the file rewritten by another editor: the
+  // recovery file is kept, holding the only copies of both versions.
+  const undecided = async (f) => {
+    const doc = path.join(f.root, "doc.tex");
+    await fsp.writeFile(doc, "old version with a long tail\n".repeat(20));
+    await fsp.link(doc, path.join(f.base, "alias.tex"));
+    assert.equal(await interrupt({ file: doc, content: "the text being saved\n", locks: f.locks, name: "truncate", mode: "before" }), null);
+    await fsp.writeFile(doc, "written by another editor\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "written by another editor\n");
+    const [copy] = await leftovers(f.root);
+    assert.match(copy ?? "", /^\.tex64-recovery\./);
+    return { doc, copy, file: path.join(f.root, copy) };
+  };
+
+  for (const [label, edit] of [
+    ["adds a line to it", (raw) => `${raw}my note\n`],
+    ["takes out its first two lines", (raw) => raw.split("\n").slice(2).join("\n")],
+    ["keeps its first two lines and the saved text only", (raw) => {
+      const [magic, header] = raw.split("\n");
+      return `${magic}\n${header}\n${raw.slice(raw.length - JSON.parse(header).new.size)}`;
+    }],
+    ["changes one letter", (raw) => `${raw.slice(0, -2)}X\n`],
+  ]) {
+    test(`a recovery file the person opened and saved in TeX64 is theirs and stays (#135): ${label}`, { timeout: 30_000 }, async (t) => {
+      const f = await sandbox(t);
+      const { copy, file } = await undecided(f);
+      const edited = edit(await fsp.readFile(file, "utf8"));
+      await f.workspace.writeFile(copy, edited);
+      // saved some minutes after the interrupted save, as a person would
+      const later = new Date(Date.now() + 5 * 60_000);
+      await fsp.utimes(file, later, later);
+      assert.equal(await f.workspace.readFile("doc.tex"), "written by another editor\n");
+      await f.workspace.writeFile("doc.tex", "next\n");
+      assert.equal(await f.workspace.readFile("doc.tex"), "next\n");
+      assert.deepEqual(await leftovers(f.root), [copy]);
+      assert.equal(await fsp.readFile(file, "utf8"), edited);
+    });
+  }
+
+  test("what is left of a recovery file never finished is removed; one changed since it was written is kept (#135)", async (t) => {
+    const f = await sandbox(t);
+    await fsp.writeFile(path.join(f.root, "doc.tex"), "text\n");
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const magic = "TEX64-RECOVERY 1\n";
+    const digest = (text) => ({ size: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") });
+    const header = (fields) => `${JSON.stringify({
+      pid: dead, startedAt: Date.now() - 60_000, owner: "an ended process", name: "doc.tex", ino: "1", birthtimeNs: "0",
+      old: digest("old text\n"), new: digest("new text\n"), ...fields,
+    })}\n`;
+    const files = {
+      empty: "",
+      "cut in its first line": "TEX64-RECOV",
+      "cut in its header": `${magic}{"pid":${dead},"star`,
+      "cut moments after it was started": `${magic}${header({ createdAt: Date.now() })}old t`,
+      "zero-filled moments after it was started": `${magic}${header({ createdAt: Date.now() })}${"\0".repeat(18)}`,
+      "cut, but written to ten minutes after it was started": `${magic}${header({ createdAt: Date.now() - 10 * 60_000 })}old t`,
+      "cut, from a version that did not record its start": `${magic}${header({})}old t`,
+      "without its first lines": "old text\nnew text\n",
+    };
+    const names = new Map(Object.keys(files).map((label, i) =>
+      [label, `.tex64-recovery.tmp-${dead}-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4be${i.toString(16)}`]));
+    for (const [label, contents] of Object.entries(files)) await fsp.writeFile(path.join(f.root, names.get(label)), contents);
+    await f.workspace.readFile("doc.tex");
+    assert.deepEqual((await leftovers(f.root)).sort(), [
+      names.get("cut, but written to ten minutes after it was started"),
+      names.get("cut, from a version that did not record its start"),
+      names.get("without its first lines"),
+    ].sort());
+  });
+
+  const fileHandlers = (workspace, replies, shown = []) => {
     const ctx = createWorkspaceContext({
       fs, fsp, path, workspace, WorkspaceError, state: {}, sendIssues: () => {},
       sendToRenderer: (type, payload) => replies.push({ type, ...payload }),
+      shell: { showItemInFolder: (file) => shown.push(file) },
     });
     ctx.updateWorkspaceIfNeeded = async () => {};
     ctx.requestIndex = () => {};
     return createWorkspaceFileHandlers(ctx);
   };
+
+  test("opening a file says which recovery files had to be kept for it, and nothing otherwise (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const replies = [];
+    const handlers = fileHandlers(f.workspace, replies);
+    await fsp.writeFile(path.join(f.root, "other.tex"), "other\n");
+    await handlers.handleOpenFile("other.tex");
+    assert.equal(replies.at(-1).content, "other\n");
+    assert.equal("keptCopies" in replies.at(-1), false, "nothing to say");
+    const { copy } = await undecided(f);
+    await handlers.handleOpenFile("doc.tex");
+    assert.equal(replies.at(-1).content, "written by another editor\n");
+    assert.deepEqual(replies.at(-1).keptCopies, [copy]);
+    // another file of the folder is not this one's concern
+    await handlers.handleOpenFile("other.tex");
+    assert.equal("keptCopies" in replies.at(-1), false);
+    // the file holds the text being saved again: the recovery file settles as before
+    await fsp.writeFile(path.join(f.root, "doc.tex"), "the text being saved\n");
+    await handlers.handleOpenFile("doc.tex");
+    assert.equal("keptCopies" in replies.at(-1), false);
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  test("the text an interrupted save was writing is put beside the file, never over anything, and stays; its recovery file then goes (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy } = await undecided(f);
+    const before = await fsp.stat(doc, { bigint: true });
+    const recovered = path.join(f.root, "doc.recovered.tex");
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.equal(await fsp.readFile(recovered, "utf8"), "the text being saved\n");
+    assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n", "the file itself is never touched");
+    const after = await fsp.stat(doc, { bigint: true });
+    assert.deepEqual([after.ino, after.mtimeNs], [before.ino, before.mtimeNs]);
+    // the person has the text: the recovery file has done its work
+    assert.deepEqual(await leftovers(f.root), []);
+    // so opening the file again finds nothing kept for it
+    const replies = [];
+    await fileHandlers(f.workspace, replies).handleOpenFile("doc.tex");
+    assert.equal(replies.at(-1).content, "written by another editor\n");
+    assert.equal("keptCopies" in replies.at(-1), false);
+    // asked again (a second window whose notice is still up): the same file, nothing new
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), ["doc.recovered.tex"]);
+    // what was written for the person stays, whatever the file holds later
+    await fsp.writeFile(doc, "the text being saved\n");
+    assert.equal(await f.workspace.readFile("doc.tex"), "the text being saved\n");
+    assert.equal(await fsp.readFile(recovered, "utf8"), "the text being saved\n");
+    // until the person removes it: then there is nothing to show for that recovery file
+    await fsp.rm(recovered);
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), null);
+  });
+
+  test("a file that already holds that text is shown, nothing written, and the recovery file goes too (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy } = await undecided(f);
+    const recovered = path.join(f.root, "doc.recovered.tex");
+    await fsp.writeFile(recovered, "the text being saved\n");
+    const own = await fsp.stat(recovered, { bigint: true });
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.equal((await fsp.stat(recovered, { bigint: true })).ino, own.ino, "their file, not a new one");
+    assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), ["doc.recovered.tex"]);
+    assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n");
+    assert.deepEqual(await leftovers(f.root), []);
+    assert.deepEqual(await f.workspace.readFile("doc.tex", { keptCopies: [] }), "written by another editor\n");
+  });
+
+  test("a file with that text that cannot be put on the disk is shown, and the recovery file stays (#135)", { timeout: 30_000, skip: process.platform === "win32" }, async (t) => {
+    const f = await sandbox(t);
+    const { copy, file } = await undecided(f);
+    const raw = await fsp.readFile(file);
+    const recovered = path.join(f.root, "doc.recovered.tex");
+    // their own copy of the text, which takes no writing
+    await fsp.writeFile(recovered, "the text being saved\n");
+    await fsp.chmod(recovered, 0o444);
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), recovered);
+    assert.deepEqual(await leftovers(f.root), [copy]);
+    assert.deepEqual(await fsp.readFile(file), raw);
+    // and it is still told of
+    const kept = [];
+    await f.workspace.readFile("doc.tex", { keptCopies: kept });
+    assert.deepEqual(kept, [copy]);
+  });
+
+  test("a name taken by another file is left alone and the next one is used (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { copy } = await undecided(f);
+    await fsp.writeFile(path.join(f.root, "doc.recovered.tex"), "someone's own file\n");
+    const second = path.join(f.root, "doc.recovered-2.tex");
+    assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), second);
+    assert.equal(await fsp.readFile(path.join(f.root, "doc.recovered.tex"), "utf8"), "someone's own file\n");
+    assert.equal(await fsp.readFile(second, "utf8"), "the text being saved\n");
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  for (const [label, damage] of [
+    ["one letter changed", (raw) => Buffer.concat([raw.subarray(0, -2), Buffer.from("X\n")])],
+    ["its end cut off", (raw) => raw.subarray(0, -5)],
+  ]) {
+    test(`a recovery file that no longer holds the text exactly is shown itself, nothing written, and stays (#135): ${label}`, { timeout: 30_000 }, async (t) => {
+      const f = await sandbox(t);
+      const { copy, file } = await undecided(f);
+      await fsp.writeFile(file, damage(await fsp.readFile(file)));
+      const later = new Date(Date.now() + 5 * 60_000);
+      await fsp.utimes(file, later, later);
+      const damaged = await fsp.readFile(file);
+      assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), file);
+      assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+      // it may hold the only copy of what is left: it stays as it is
+      assert.deepEqual(await leftovers(f.root), [copy]);
+      assert.deepEqual(await fsp.readFile(file), damaged);
+    });
+  }
+
+  test("a folder that takes no new file: the recovery file is shown, nothing written, and stays (#135)", { timeout: 30_000, skip: process.platform === "win32" }, async (t) => {
+    const f = await sandbox(t);
+    const { copy, file } = await undecided(f);
+    t.mock.method(console, "warn", () => {});
+    await fsp.chmod(f.root, 0o555);
+    try {
+      assert.equal(await f.workspace.extractKeptCopy("doc.tex", copy), file);
+      assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+      assert.deepEqual(await leftovers(f.root), [copy]);
+    } finally {
+      await fsp.chmod(f.root, 0o755);
+    }
+  });
+
+  test("Show in Finder shows the file written, again when pressed again, the original once the recovery file has settled, and only host paths (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy } = await undecided(f);
+    const shown = [];
+    const handlers = fileHandlers(f.workspace, [], shown);
+    await handlers.handleRevealKeptCopy("doc.tex", copy);
+    assert.deepEqual(shown, [path.join(f.root, "doc.recovered.tex")]);
+    // pressed again for the recovery file that press removed (another window): the file written
+    assert.deepEqual(await leftovers(f.root), []);
+    await handlers.handleRevealKeptCopy("doc.tex", copy);
+    assert.deepEqual(shown.slice(1), [path.join(f.root, "doc.recovered.tex")]);
+    // a name that is no recovery file, or one that has gone some other way: the file itself
+    await handlers.handleRevealKeptCopy("doc.tex", "../../etc/passwd");
+    await handlers.handleRevealKeptCopy("doc.tex", ".tex64-recovery.tmp-1-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
+    assert.deepEqual(shown.slice(2), [doc, doc]);
+    // outside the project: nothing
+    t.mock.method(console, "warn", () => {});
+    await handlers.handleRevealKeptCopy("../outside.tex", copy);
+    assert.equal(shown.length, 4);
+  });
+
+  test("Show in Finder pressed while another process is saving the file waits for that save (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    const { doc, copy, file } = await undecided(f);
+    const raw = await fsp.readFile(file);
+    const shown = [];
+    const handlers = fileHandlers(f.workspace, [], shown);
+    const holder = fork(__filename, ["hold-child", JSON.stringify({ file: doc, locks: f.locks })], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    t.after(() => { holder.kill("SIGKILL"); });
+    await once(holder, "message");
+    const locksNow = async () => Promise.all((await fsp.readdir(f.locks)).filter((name) => name.endsWith(".lock")).sort()
+      .map(async (name) => [name, await fsp.readFile(path.join(f.locks, name), "utf8")]));
+    const held = await locksNow();
+    assert.ok(held.some(([, record]) => JSON.parse(record).pid === holder.pid));
+    const pressed = handlers.handleRevealKeptCopy("doc.tex", copy);
+    // longer than one wait for the lock
+    await delay(2_000);
+    assert.deepEqual(shown, [], "nothing is shown while the other save holds the file");
+    assert.deepEqual((await fsp.readdir(f.root)).filter((name) => name.includes(".recovered")), []);
+    assert.deepEqual(await locksNow(), held, "the other process keeps its lock");
+    assert.deepEqual(await fsp.readFile(file), raw, "and the recovery file is as it was");
+    holder.send("release");
+    await once(holder, "exit");
+    await pressed;
+    assert.deepEqual(shown, [path.join(f.root, "doc.recovered.tex")]);
+    assert.equal(await fsp.readFile(shown[0], "utf8"), "the text being saved\n");
+    assert.equal(await fsp.readFile(doc, "utf8"), "written by another editor\n");
+    assert.deepEqual(await leftovers(f.root), [], "written out, so the recovery file is gone");
+  });
+
+  test("names for the text of an interrupted save keep the extension last, on both kinds of path (#135)", () => {
+    const { recoveredFileNames } = require("../electron/services/project-file-writes.cjs");
+    assert.deepEqual(recoveredFileNames("C:\\Users\\me\\Thesis.v2\\Main.TEX", path.win32).slice(0, 2),
+      ["C:\\Users\\me\\Thesis.v2\\Main.recovered.TEX", "C:\\Users\\me\\Thesis.v2\\Main.recovered-2.TEX"]);
+    assert.equal(recoveredFileNames("\\\\server\\share\\paper\\refs.bib", path.win32)[0], "\\\\server\\share\\paper\\refs.recovered.bib");
+    assert.equal(recoveredFileNames("C:\\project\\Makefile", path.win32)[0], "C:\\project\\Makefile.recovered");
+    assert.equal(recoveredFileNames("/project/a.b/doc.tex", path.posix)[0], "/project/a.b/doc.recovered.tex");
+    assert.equal(recoveredFileNames("/project/.latexmkrc", path.posix)[0], "/project/.latexmkrc.recovered");
+    assert.equal(recoveredFileNames("/project/doc.tex", path.posix).length, 20);
+    assert.ok(recoveredFileNames("/project/doc.tex", path.posix).every((name) => !isStagingName(name)));
+  });
 
   test("an outside program replacing the file during an in-place save gets no success reply and keeps its bytes", async (t) => {
     const f = await sandbox(t);
@@ -202,6 +497,7 @@ if (process.argv[2] === "crash-child") {
     await fsp.link(doc, alias);
     const open = fsp.open;
     let replaced = false;
+    let refused = null;
     t.mock.method(fsp, "open", async (filename, flags, ...args) => {
       const handle = await open(filename, flags, ...args);
       if (filename !== doc || typeof flags !== "number" || !(flags & fs.constants.O_WRONLY) || replaced) return handle;
@@ -211,7 +507,14 @@ if (process.argv[2] === "crash-child") {
           // Between TeX64's last check and its first byte: write and rename.
           replaced = true;
           await fsp.writeFile(path.join(f.root, ".doc.outside"), "OUTSIDE\n");
-          await fsp.rename(path.join(f.root, ".doc.outside"), doc);
+          try {
+            await fsp.rename(path.join(f.root, ".doc.outside"), doc);
+          } catch (error) {
+            // Windows refuses to replace a file another program holds open.
+            if (process.platform !== "win32") throw error;
+            refused = error.code;
+            await fsp.rm(path.join(f.root, ".doc.outside"), { force: true });
+          }
         }
         return write(...writeArgs);
       };
@@ -221,6 +524,15 @@ if (process.argv[2] === "crash-child") {
     const replies = [];
     await fileHandlers(f.workspace, replies).handleSaveFile("doc.tex", "editor text\n", { expectedContent: "old text\n" });
     assert.equal(replaced, true);
+    if (refused) {
+      // The outside program got the error instead, and the save went through.
+      t.mock.restoreAll();
+      assert.deepEqual(replies.map(({ type, ok }) => [type, ok]), [["saveResult", true]]);
+      assert.equal(await fsp.readFile(doc, "utf8"), "editor text\n");
+      assert.equal(await fsp.readFile(alias, "utf8"), "editor text\n", "saved in place");
+      assert.deepEqual(await leftovers(f.root), []);
+      return;
+    }
     assert.deepEqual(replies.map(({ type, ok }) => [type, ok]), [["saveResult", false]]);
     assert.match(replies[0].error, /changed on disk/);
     assert.equal(await fsp.readFile(doc, "utf8"), "OUTSIDE\n");
@@ -229,12 +541,72 @@ if (process.argv[2] === "crash-child") {
     assert.ok(kept?.startsWith(".tex64-recovery."));
     assert.ok((await fsp.readFile(path.join(f.root, kept), "utf8")).endsWith("editor text\n"));
     t.mock.restoreAll();
+    // the failed save said so already: opening the file adds nothing (#135)
+    await fileHandlers(f.workspace, replies).handleOpenFile("doc.tex");
+    assert.equal(replies.at(-1).type, "openFileResult");
+    assert.equal("keptCopies" in replies.at(-1), false);
     assert.equal(await f.workspace.readFile("doc.tex"), "OUTSIDE\n", "the outside version is never overwritten");
     // The editor merges the outside version and saves again: superseded.
     await fileHandlers(f.workspace, replies).handleSaveFile("doc.tex", "OUTSIDE\neditor text\n", { expectedContent: "OUTSIDE\n" });
     assert.equal(replies.at(-1).ok, true);
     assert.equal(await fsp.readFile(doc, "utf8"), "OUTSIDE\neditor text\n");
     assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  test("a sync client touching only the file's times during a save: reported as changed on disk, saved on the retry (#135)", async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    await fsp.writeFile(doc, "old text\n");
+    const open = fsp.open;
+    let touched = 0;
+    t.mock.method(fsp, "open", async (filename, flags, ...args) => {
+      const handle = await open(filename, flags, ...args);
+      // While the new bytes are staged (rename route) or the recovery copy
+      // is written (in-place route): the times change, the text does not.
+      if (flags === "wx" && /\.tex64-(?:write|recovery)\.tmp-/.test(path.basename(String(filename))) && touched === 0) {
+        touched += 1;
+        const later = new Date(Date.now() + 5_000);
+        await fsp.utimes(doc, later, later);
+      }
+      return handle;
+    });
+    t.mock.method(console, "warn", () => {});
+    const replies = [];
+    const handlers = fileHandlers(f.workspace, replies);
+    await handlers.handleSaveFile("doc.tex", "editor text\n", { expectedContent: "old text\n" });
+    assert.equal(touched, 1);
+    assert.deepEqual(replies.map(({ type, ok }) => [type, ok]), [["saveResult", false]]);
+    assert.doesNotMatch(replies[0].error, /Invalid path/);
+    assert.match(replies[0].error, /changed on disk.*buffer was kept/);
+    assert.equal(await fsp.readFile(doc, "utf8"), "old text\n");
+    // the retry checks the text again: unchanged, so the save goes through
+    await handlers.handleSaveFile("doc.tex", "editor text\n", { expectedContent: "old text\n" });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(await fsp.readFile(doc, "utf8"), "editor text\n");
+    assert.deepEqual(await leftovers(f.root), []);
+  });
+
+  test("other writers get the busy answer they already handle, not the editor's wording (#135 audit)", async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    await fsp.writeFile(doc, "old text\n");
+    const open = fsp.open;
+    let touched = 0;
+    t.mock.method(fsp, "open", async (filename, flags, ...args) => {
+      const handle = await open(filename, flags, ...args);
+      if (flags === "wx" && /\.tex64-(?:write|recovery)\.tmp-/.test(path.basename(String(filename))) && touched === 0) {
+        touched += 1;
+        const later = new Date(Date.now() + 5_000);
+        await fsp.utimes(doc, later, later);
+      }
+      return handle;
+    });
+    t.mock.method(console, "warn", () => {});
+    // Axiom, Git, collaboration and settings write through writeProjectFile
+    await assert.rejects(writeProjectFile(doc, "written by Axiom\n", { directory: () => f.locks }),
+      (error) => error.code === "FILE_WRITE_BUSY" && error.message === "Finish the current project operation first." &&
+        !/editor buffer/.test(error.message));
+    assert.equal(await fsp.readFile(doc, "utf8"), "old text\n");
   });
 
   test("staging names are matched by basename, new and legacy, and nothing else", () => {
@@ -328,6 +700,24 @@ if (process.argv[2] === "crash-child") {
     await history.restore(await history.plan(version.id));
     assert.equal(await fsp.readFile(main, "utf8"), "first version");
     assert.deepEqual((await fsp.readdir(f.root, { recursive: true })).filter(isStagingName), [], "no staging file is restored");
+  });
+
+  test("the file list leaves staging and recovery files out, new and legacy, and keeps the person's files (#135)", { timeout: 30_000 }, async (t) => {
+    const f = await sandbox(t);
+    // a recovery file that had to be kept for doc.tex
+    const { copy } = await undecided(f);
+    await fsp.mkdir(path.join(f.root, "chapters"));
+    const own = ["doc.tex", "main.tex", ".latexmkrc", "chapters/intro.tex", "doc.recovered.tex"];
+    const staged = [
+      `.tex64-write.tmp-1-${uuid}`, `.tex64-recovery.tmp-2-${uuid}`, ".main.tex.tmp-3-1764200000000",
+      `chapters/.tex64-recovery.tmp-4-${uuid}`,
+    ];
+    for (const name of [...own.slice(1), ...staged]) await fsp.writeFile(path.join(f.root, name), "text");
+    assert.deepEqual((await f.workspace.listFiles()).sort(), [...own].sort());
+    // left out of the list, it is still found for its file
+    const kept = [];
+    await f.workspace.readFile("doc.tex", { keptCopies: kept });
+    assert.deepEqual(kept, [copy]);
   });
 
   test("the build's project inventory ignores staging files, new and legacy", async (t) => {

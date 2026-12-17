@@ -17,6 +17,19 @@ const { execFileSync } = require("node:child_process");
 const repoRoot = path.resolve(__dirname, "..");
 const destination = path.join(repoRoot, "Resources", "tdom-engine");
 
+// What git sets for the commands it starts (hooks, aliases, `rebase -x`).
+// With these in the environment a `git -C <dir>` still answers for, and acts
+// on, the repository that started this process.
+const GIT_LOCATION = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+]);
+function gitEnvironment(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !GIT_LOCATION.has(name.toUpperCase())));
+}
+
 function canonicalPath(target) {
   if (fs.existsSync(target)) return fs.realpathSync(target);
   return path.join(canonicalPath(path.dirname(target)), path.basename(target));
@@ -95,18 +108,19 @@ async function syncTdomEngine({ sourceDir, destinationDir = destination, arch } 
 
   fs.rmSync(destinationDir, { recursive: true, force: true });
   fs.mkdirSync(destinationDir, { recursive: true });
+  // Stamped before the copy, without a commit: a sync that is interrupted
+  // leaves a directory the next one may replace, and nobody takes for whole.
+  const stamp = path.join(destinationDir, "VENDOR.json");
+  fs.writeFileSync(stamp, `${JSON.stringify({ source, commit: null, syncedAt: null }, null, 2)}\n`);
   for (const rel of INCLUDE) copyEntry(rel);
 
   let commit = null;
   try {
-    commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8", env: gitEnvironment() }).trim();
   } catch {
     /* not a git checkout — record the path only */
   }
-  fs.writeFileSync(
-    path.join(destinationDir, "VENDOR.json"),
-    `${JSON.stringify({ source, commit, syncedAt: new Date().toISOString() }, null, 2)}\n`
-  );
+  fs.writeFileSync(stamp, `${JSON.stringify({ source, commit, syncedAt: new Date().toISOString() }, null, 2)}\n`);
 
   await require("./prepare-tdom-shim.cjs").prepareTdomShim({ engineDir: destinationDir, arch });
 
@@ -115,7 +129,7 @@ async function syncTdomEngine({ sourceDir, destinationDir = destination, arch } 
   return destinationDir;
 }
 
-module.exports = { syncTdomEngine };
+module.exports = { syncTdomEngine, gitEnvironment };
 if (require.main === module) {
   syncTdomEngine().catch(error => { console.error(error); process.exitCode = 1; });
 }

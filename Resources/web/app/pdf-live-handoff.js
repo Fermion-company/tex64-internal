@@ -48,6 +48,26 @@ export const liveHandoffSyncFor = (handoff, page) => {
         : { ...handoff.sync, page, viewportToken: `${(_c = (_b = handoff.sync) === null || _b === void 0 ? void 0 : _b.viewportToken) !== null && _c !== void 0 ? _c : "live"}@${page}` };
 };
 /**
+ * A Jump's place as the Live frame takes it. The frame marks one page, the
+ * one the Jump lands on, and does not read a rectangle's own page: of a
+ * paragraph that runs on to the next page, the rectangles of that next page
+ * were drawn over the landing page at their places there (tex64-internal
+ * #133). They are left out; the static viewer, which marks each on its own
+ * page, gets them all.
+ */
+export const liveSyncOnLandingPage = (sync) => {
+    if (!Array.isArray(sync === null || sync === void 0 ? void 0 : sync.blocks))
+        return sync;
+    const page = Number(sync.page);
+    const blocks = sync.blocks;
+    const own = blocks.filter((block) => !Number.isSafeInteger(block === null || block === void 0 ? void 0 : block.page) || (block === null || block === void 0 ? void 0 : block.page) === page);
+    if (own.length === blocks.length)
+        return sync;
+    const { blocks: _dropped, ...rest } = sync;
+    // (one rectangle left: the single block, blockX..blockHeight, is that page's)
+    return (own.length > 1 ? { ...rest, blocks: own } : rest);
+};
+/**
  * One snapshot of the covered frame against its handoff. The point is kept
  * until the frame stands there and has painted it (`presentable`: the
  * viewer's own gate, the frame's paint included): a paper still short of

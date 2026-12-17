@@ -3,6 +3,7 @@ import type { ContextMenuApi, ContextMenuItem } from "./context-menu.js";
 import { onUiLocaleChange, uiText } from "./i18n.js";
 import { collabSession } from "./collab/session.js";
 import { explainedHeading } from "./explain.js";
+import { revealInFileManagerLabel } from "./file-manager-label.js";
 import type { CreateKind, DragPayload, IssueItem, IssuesStatus } from "./types.js";
 import { createFileTreeRenderer } from "./file-tree-render.js";
 import {
@@ -624,7 +625,7 @@ export const initFileTreeUi = (
     ...buildCreateActions(path, "file"),
     {
       type: "action",
-      label: uiText("Show in Finder", "Finderで表示"),
+      label: revealInFileManagerLabel(),
       action: () => requestRevealInFinder(path),
     },
     {
@@ -668,7 +669,7 @@ export const initFileTreeUi = (
     ...(path === "" ? rootCreateActions : buildCreateActions(path, "dir")),
     {
       type: "action",
-      label: uiText("Show in Finder", "Finderで表示"),
+      label: revealInFileManagerLabel(),
       action: () => requestRevealInFinder(path),
     },
     {

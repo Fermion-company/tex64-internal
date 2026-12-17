@@ -21,6 +21,7 @@ export const getDomRefs = () => ({
   saveButton: document.getElementById("save-button"),
   formatButton: document.getElementById("format-button"),
   buildButton: document.getElementById("build-button"),
+  buildTargetButton: document.getElementById("build-target-button"),
   buildIssueCount: document.getElementById("build-issue-count"),
   synctexButton: document.getElementById("synctex-button"),
   updateButton: document.getElementById("update-button"),

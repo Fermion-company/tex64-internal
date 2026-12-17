@@ -130,3 +130,31 @@ test("disconnecting the preview owner invokes the engine shutdown handler", {
   assert.deepEqual(await exited, [0, null]);
   assert.ok(require("../package.json").build.asarUnpack.includes("electron/services/tdom-host-lifetime.cjs"));
 });
+
+test("a wall clock jump between startup polls does not discard a ready preview", async t => {
+  const now = Date.now;
+  let offset = 0, polls = 0, opens = 0;
+  t.mock.method(Date, "now", () => now() + offset);
+  const server = http.createServer((req, res) => {
+    req.resume();
+    if (req.url === "/status" && ++polls === 1) {
+      // The first probe failed across sleep. The next one can reach the same child.
+      offset = service.startTimeoutMs + 1;
+      res.writeHead(503);
+    }
+    if (req.url === "/open") opens++;
+    res.end("{}");
+  });
+  const service = new TdomEngineService({ ...options(async () => true), port: 0, spawnImpl: (_, args, opts) => {
+    server.listen(Number(opts.env.PORT), "127.0.0.1");
+    return Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: null, killed: false,
+      kill() { this.killed = true; },
+    });
+  } });
+  t.after(() => { service.stop(); server.close(); });
+  assert.equal((await service.start()).ok, true);
+  assert.equal(polls, 2);
+  assert.equal((await service.push({ source: "\\documentclass{article}", path: "/tmp/main.tex" })).ok, true);
+  assert.equal(opens, 1);
+});

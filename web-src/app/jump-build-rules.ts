@@ -29,18 +29,33 @@ export const autoJumpAfterBuild = ({ enabled, jumpedDuringBuild, jumpFollowsBuil
  * What a Jump whose document has no PDF yet does.
  *  - "notice": this Jump already followed a Build that left none (another
  *    Build would end the same way).
- *  - "follow": a Build is running already; the Jump follows it.
+ *  - "follow": a Build of this document is running already; the Jump follows it.
+ *  - "queue": a Build of another document is running: once it ends, this
+ *    Jump builds its own document and jumps, as it does with none running.
  *  - "build": start the Build, then jump. With no target named, the Build
  *    resolves the document from the active file, as the Build button does.
  */
-export const needsBuildAction = ({ afterBuild, building }: {
+export const needsBuildAction = ({ afterBuild, building, targetFile, runningTarget }: {
   afterBuild: boolean;
   building: boolean;
   targetFile?: string;
-}): "notice" | "follow" | "build" => {
+  /** The document the running Build typesets, when main named it. */
+  runningTarget?: string | null;
+}): "notice" | "follow" | "queue" | "build" => {
   if (afterBuild) return "notice";
-  return building ? "follow" : "build";
+  if (!building) return "build";
+  return targetFile && runningTarget && targetFile !== runningTarget ? "queue" : "follow";
 };
+
+/**
+ * A Jump parked until another document's Build ends is made only while the
+ * reader is still where it was asked for: that file in front, its tab open.
+ */
+export const parkedJumpStillWanted = ({ jumpPath, activePath, openTabs }: {
+  jumpPath: string;
+  activePath: string | null | undefined;
+  openTabs: string[];
+}) => activePath === jumpPath && openTabs.includes(jumpPath);
 
 /**
  * The viewer asks again, once the PDF a Build made is on screen, for the line

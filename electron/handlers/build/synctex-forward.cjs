@@ -22,6 +22,12 @@ const createSynctexForwardHandler = (deps, resolvers) => {
   let recheckGeneration = 0;
   const synctexForwardResultCache = new Map();
   let lastBuildSource = null;
+  // The editor's text at the last Jump made while a Build ran. The PDF
+  // window's re-check of that Jump (main.cjs "jump-recheck") comes from the
+  // window, which has no editor: its line is a line of this text, not of the
+  // file on disk, which lags unsaved edits (tex64-internal #133). The tab
+  // viewer's re-check sends the text itself (build-ops-ui recheckText).
+  let buildJumpText = null;
 
   // A file's lines: `given` when the caller numbers them otherwise than the
   // file on disk does (the text the Build read), else the file as it is.
@@ -344,7 +350,7 @@ const createSynctexForwardHandler = (deps, resolvers) => {
     }
     // The caret's file as the editor has it: its line number is that text's,
     // not the file's on disk (autosave trails it) nor the last Build's.
-    const editorText = typeof message.text === "string" ? message.text : null;
+    let editorText = typeof message.text === "string" ? message.text : null;
     // A line that only reads a file means the start of that file. The
     // document is still the one the line belongs to. Which file it reads is
     // the one the Build of that document reads (its folder, and the bases
@@ -356,6 +362,14 @@ const createSynctexForwardHandler = (deps, resolvers) => {
     let column = Number.parseInt(message.column, 10);
     let targetLine = Number.isFinite(line) ? line : 1;
     let targetColumn = Number.isFinite(column) ? column : 1;
+    if (isRecheck) {
+      if (editorText === null && buildJumpText?.sourcePath === sourcePath && buildJumpText.line === targetLine) {
+        editorText = buildJumpText.text;
+      }
+    } else if (forwardSource === "manual") {
+      buildJumpText = editorText !== null && sourcePath && typeof buildSources?.running === "function" && buildSources.running()
+        ? { sourcePath, line: targetLine, text: editorText } : null;
+    }
     let inputLineResolved = forwardSource !== "manual";
     // the document (workspace-relative) whose Build the include lines are read as
     let includeDocument = null;

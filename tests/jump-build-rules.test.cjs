@@ -40,6 +40,14 @@ test("no PDF yet: build it, follow the Build already running, or say so after on
   assert.equal(needsBuildAction({ afterBuild: false, building: false, targetFile: "" }), "build");
 });
 
+test("no PDF yet while another document builds: the Jump builds its own once that Build ends (#133)", () => {
+  assert.equal(needsBuildAction({ afterBuild: false, building: true, targetFile: "b.tex", runningTarget: "a.tex" }), "queue");
+  assert.equal(needsBuildAction({ afterBuild: false, building: true, targetFile: "b.tex", runningTarget: "b.tex" }), "follow");
+  // either name unknown: follow, and the end of that Build decides
+  assert.equal(needsBuildAction({ afterBuild: false, building: true, targetFile: "b.tex", runningTarget: null }), "follow");
+  assert.equal(needsBuildAction({ afterBuild: false, building: true, targetFile: "", runningTarget: "a.tex" }), "follow");
+});
+
 test("a Jump that started the Build is the one move after it: no automatic Jump on top", () => {
   assert.equal(autoJumpAfterBuild({ enabled: true, jumpedDuringBuild: false, jumpFollowsBuild: true }), false);
   assert.equal(autoJumpAfterBuild({ enabled: true, jumpedDuringBuild: false, jumpFollowsBuild: false }), true);

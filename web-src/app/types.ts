@@ -389,8 +389,10 @@ export type TdomEdit = {
   closed?: true;
 };
 export type TdomBridge = {
-  start?: (engine?: string) => Promise<{ ok: boolean; url?: string; fallback?: boolean; error?: string; code?: string; command?: string }>;
+  start?: (engine?: string) => Promise<{ ok: boolean; url?: string; reopenPreview?: number; fallback?: boolean; error?: string; code?: string; command?: string }>;
   stop?: () => Promise<{ ok: boolean; error?: string }>;
+  onOpeningPaper?: (handler: (paper: { sync: number; url: string; withdrawn?: boolean }) => void) => () => void;
+  keptPaper?: (payload: { workspaceRoot: string; pdfPath: string }) => Promise<{ ok: boolean; data?: string; sha256?: string }>;
   push?: (payload: {
     sync: number;
     source?: string;
@@ -489,7 +491,7 @@ export type BridgeWindow = Window &
       message?: string;
       requestId?: number;
     }) => void;
-    tex64OpenFileResult?: (payload: { path: string; content?: string; error?: string }) => void;
+    tex64OpenFileResult?: (payload: { path: string; content?: string; error?: string; keptCopies?: string[] }) => void;
     tex64SaveResult?: (payload: {
       path: string;
       ok: boolean;

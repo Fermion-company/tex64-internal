@@ -22,6 +22,9 @@ const path = require("path");
 const { temporaryLockDirectory, ensureTemporaryLockDirectory, logStorageFailure } = require("./services/app-storage.cjs");
 const { isUtf8 } = require("node:buffer");
 const { readFileUpTo } = require("./services/bounded-file-read.cjs");
+const {
+  changedPreferences, resolvePreferenceChanges, writePreferenceJournal, takePreferenceJournals,
+} = require("./services/window-preferences.cjs");
 if (process.env.TEX64_EDITION === "education") {
   app.setName("TeX64 Education");
   app.setPath("userData", path.join(app.getPath("appData"), "TeX64 Education"));
@@ -202,6 +205,8 @@ const sweepWindowSessions = async () => {
 };
 // The settings the first window handed over, given to the renderer once.
 let windowSettingsSeedTaken = false;
+// (what this window started from: its changes are measured against it when it closes)
+let windowSettingsSeedEntries = null;
 const takeWindowSettingsSeed = () => {
   if (windowSettingsSeedTaken) return null;
   windowSettingsSeedTaken = true;
@@ -210,7 +215,8 @@ const takeWindowSettingsSeed = () => {
       !windowSessionDirectories().some((directory) => path.resolve(directory) === path.dirname(path.resolve(seedPath)))) return null;
   try {
     const entries = JSON.parse(fs.readFileSync(seedPath, "utf8"));
-    return Array.isArray(entries) ? entries : null;
+    windowSettingsSeedEntries = Array.isArray(entries) ? entries : null;
+    return windowSettingsSeedEntries;
   } catch {
     // Without the copy the window starts with default settings.
     return null;
@@ -218,10 +224,47 @@ const takeWindowSettingsSeed = () => {
     try { fs.unlinkSync(seedPath); } catch {}
   }
 };
-ipcMain.on("tex64:windowSettingsSeed", (event) => {
+ipcMain.on("tex64:windowSettingsSeed", (event, request) => {
   // Assigning returnValue answers the renderer, so it is assigned once.
-  event.returnValue = takeWindowSettingsSeed();
+  const seed = takeWindowSettingsSeed();
+  if (seed || process.env.TEX64_ALLOW_MULTI_INSTANCE === "1") {
+    event.returnValue = seed;
+    return;
+  }
+  // The first window: the preferences other windows changed before they closed.
+  try {
+    const changes = takePreferenceJournals(windowSessionDirectories());
+    const times = typeof request?.times === "string" ? request.times : null;
+    const values = request?.values && typeof request.values === "object" ? request.values : {};
+    event.returnValue = changes.length ? resolvePreferenceChanges(changes, times, values) : null;
+  } catch {
+    event.returnValue = null;
+  }
 });
+// A window opened with File > New Window, closing: the preferences it changed
+// are kept for the first window (window-preferences.cjs). Its storage goes
+// with it.
+const keepWindowPreferences = async () => {
+  if (process.env.TEX64_ALLOW_MULTI_INSTANCE !== "1") return;
+  const webContents = state.mainWindow?.webContents;
+  if (!webContents || webContents.isDestroyed()) return;
+  let timer;
+  try {
+    const entries = await Promise.race([
+      webContents.executeJavaScript("Object.entries(localStorage)"),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 2_000); }),
+    ]);
+    if (!Array.isArray(entries)) return;
+    const changes = changedPreferences({
+      seed: windowSettingsSeedEntries, entries, startedAt: Date.now() - process.uptime() * 1000,
+    });
+    writePreferenceJournal(windowSessionDirectories(), changes);
+  } catch (error) {
+    logStorageFailure("window preferences", error);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 if (!app.isPackaged) {
   app.setName("TeX64 Dev");
   app.commandLine.appendSwitch("disable-http-cache");
@@ -640,6 +683,7 @@ const createMainWindow = () => {
       if (!prepared?.ok) {
         throw new Error(prepared?.error || "The editor could not save its open files.");
       }
+      await keepWindowPreferences();
       if (!closingWindow || closingWindow.isDestroyed()) return;
       allowMainWindowClose = true;
       closingWindow.close();
@@ -1234,6 +1278,22 @@ ipcMain.handle("tex64:documentFor", async (event, request = {}) => {
       throw error;
     }
   } catch (error) { return { ok: false, code: error.code || "DOCUMENT_FOR_ERROR", error: error.message }; }
+});
+
+// Build's target menu (tex64-internal #146): the documents Build can typeset
+// for the file it would build from, and the one it would typeset now.
+ipcMain.handle("tex64:build:targetChoices", async (event, request = {}) => {
+  if (event.sender !== state.mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, code: "INVALID_OWNER" };
+  const rootPath = workspace.getRootPath();
+  if (!rootPath) return { ok: true, workspaceRoot: null, current: null, candidates: [], ambiguous: false };
+  try {
+    const file = typeof request.path === "string" && /\.tex$/i.test(request.path) ? request.path : null;
+    const remembered = typeof request.remembered === "string" && request.remembered ? request.remembered : null;
+    const { buildTargetChoices } = require("./services/tex-build-target.cjs");
+    const choices = await buildTargetChoices(workspace, file, { remembered });
+    if (workspace.getRootPath() !== rootPath) return { ok: false, code: "STALE_WORKSPACE" };
+    return { ok: true, workspaceRoot: rootPath, ...choices };
+  } catch (error) { return { ok: false, code: error.code || "TARGET_CHOICES_ERROR", error: error.message }; }
 });
 
 const { registerZoteroHandlers } = require("./handlers/zotero.cjs");
@@ -1855,6 +1915,7 @@ const prepareEditorForQuit = async () => {
   const window = state.mainWindow;
   const rendererAsked = Boolean(window && !window.isDestroyed() && window.webContents && !window.webContents.isDestroyed());
   let result = rendererAsked ? await prepareRendererForQuit() : { ok: true };
+  if (result?.ok && rendererAsked) await keepWindowPreferences();
   if (result?.ok && !rendererAsked && collabHub && !(await collabHub.drain())) result = { ok: false };
   if (!result?.ok) collabHub?.resumeIntake();
   return result;
@@ -2793,6 +2854,10 @@ const handleRendererMessage = (event, message) => {
   }
   if (type === "revealInFinder") {
     workspaceHandlers.handleRevealInFinder(message.path);
+    return;
+  }
+  if (type === "revealKeptCopy") {
+    void workspaceHandlers.handleRevealKeptCopy(message.path, message.copy);
     return;
   }
   if (type === "openInTerminal") {

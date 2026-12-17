@@ -3,7 +3,10 @@ const { isUtf8 } = require("node:buffer");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
-const { withProjectFileWrites, writeProjectFile, recoverProjectFile, isStagingName } = require("./project-file-writes.cjs");
+const {
+  withProjectFileWrites, writeProjectFile, recoverProjectFile, extractKeptCopy, isStagingName,
+} = require("./project-file-writes.cjs");
+const { isRecoveredFileName } = require("./recovered-file-names.cjs");
 
 const IGNORED_DIRECTORIES = new Set([
   ".git",
@@ -336,7 +339,10 @@ class WorkspaceManager {
     await this.walkEntries({
       onFile: (relativePath, absolutePath) => {
         const name = path.basename(absolutePath);
-        if (isHiddenEditorFile(name)) {
+        // A save's staging file, or a recovery file kept for a file
+        // (tex64-internal #135), is no project file: the watcher, history and
+        // the build's inventory leave them out the same way.
+        if (isHiddenEditorFile(name) || isStagingName(name)) {
           return;
         }
         results.push(relativePath);
@@ -362,23 +368,39 @@ class WorkspaceManager {
     return results.sort((a, b) => a.localeCompare(b, "ja"));
   }
 
+  // A read first settles a save that was interrupted in place. The names of
+  // the recovery files that had to be kept for the file go into
+  // `options.keptCopies` when given (the editor says so, see extractKeptCopy).
   async readFile(relativePath, options) {
     const resolved = this.resolvePath(relativePath);
-    await recoverProjectFile(resolved, { directory: this.fileLockDirectory });
+    await this.recoverResolved(resolved, options?.keptCopies);
     const content = await readUtf8File(resolved, options);
     return content;
   }
 
-  async readBinaryFile(relativePath) {
+  async readBinaryFile(relativePath, options) {
     const resolved = this.resolvePath(relativePath);
-    await recoverProjectFile(resolved, { directory: this.fileLockDirectory });
+    await this.recoverResolved(resolved, options?.keptCopies);
     return fsp.readFile(resolved);
   }
 
-  // For reads that open the file themselves (size-limited reads): first
-  // settle a save that was interrupted in place.
-  async recoverFile(relativePath) {
-    await recoverProjectFile(this.resolvePath(relativePath), { directory: this.fileLockDirectory });
+  // For reads that open the file themselves (size-limited reads).
+  async recoverFile(relativePath, options) {
+    await this.recoverResolved(this.resolvePath(relativePath), options?.keptCopies);
+  }
+
+  async recoverResolved(resolved, keptCopies) {
+    const kept = await recoverProjectFile(resolved, { directory: this.fileLockDirectory });
+    if (Array.isArray(keptCopies)) keptCopies.push(...(kept ?? []).map((file) => path.basename(file)));
+  }
+
+  // The text an interrupted save was writing, kept in the recovery file
+  // `copyName`, as a file beside the original: the file to show for it. The
+  // recovery file goes once that file holds the text.
+  async extractKeptCopy(relativePath, copyName) {
+    return extractKeptCopy(this.resolvePath(relativePath), copyName, {
+      directory: this.fileLockDirectory, projectRoot: this.rootPath,
+    });
   }
 
   async writeFile(relativePath, content) {
@@ -685,7 +707,8 @@ class WorkspaceManager {
     const candidates = [];
     await this.walkEntries({
       onFile: async (relativePath, absolutePath) => {
-        if (path.extname(absolutePath).toLowerCase() !== ".tex") {
+        // (a copy written out for a person is never the main file on its own)
+        if (path.extname(absolutePath).toLowerCase() !== ".tex" || isRecoveredFileName(absolutePath)) {
           return;
         }
         const content = await readUtf8File(absolutePath).catch(() => null);

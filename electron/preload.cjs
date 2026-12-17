@@ -2,14 +2,29 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 // A window opened with File > New Window has its own storage; it starts from
 // the settings of the window it was opened from (main hands them over once).
+// The first window instead takes the preferences such windows changed before
+// they closed, where its own change of that preference is not later
+// (window-preferences.cjs; the times are stamped by preference-times.ts).
 try {
-  const seed = ipcRenderer.sendSync("tex64:windowSettingsSeed");
+  const timesKey = "tex64.preferences.writtenAt.v1";
+  // (the lists a window's change is merged into entry by entry:
+  // window-preferences.cjs ENTRY_PREFERENCE_KEYS)
+  const entryKeys = ["tex64.custom-env-registry", "tex64.disabled-env-registry", "tex64.editor.formatSettings"];
+  const values = Object.fromEntries(entryKeys.map((key) => [key, localStorage.getItem(key)]).filter(([, value]) => value !== null));
+  const seed = ipcRenderer.sendSync("tex64:windowSettingsSeed", { times: localStorage.getItem(timesKey), values });
   if (Array.isArray(seed)) {
     for (const entry of seed) {
       if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {
         localStorage.setItem(entry[0], entry[1]);
       }
     }
+  } else if (seed && Array.isArray(seed.apply) && seed.times && typeof seed.times === "object") {
+    for (const [key, value] of seed.apply) {
+      if (typeof key !== "string") continue;
+      if (typeof value === "string") localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    }
+    localStorage.setItem(timesKey, JSON.stringify(seed.times));
   }
 } catch {
   // Default settings.
@@ -139,6 +154,8 @@ const tdomApi = {
   focus: async (payload) => ipcRenderer.invoke("tex64:tdom:focus", payload),
   setWindowPreview: async (payload) => ipcRenderer.invoke("tex64:tdom:set-window-preview", payload),
   fallbackMath: (payload) => ipcRenderer.invoke("tex64:tdom:fallback-math", payload),
+  onOpeningPaper: handler => onPreviewMessage("preview:openingPaper", handler),
+  keptPaper: (payload) => ipcRenderer.invoke("tex64:tdom:kept-paper", payload),
   onInputsChanged: handler => onPreviewMessage("preview:inputsChanged", handler),
   onEngineExited: handler => onPreviewMessage("preview:engineExited", handler),
   supersedePdf: (id) => ipcRenderer.invoke("tex64:tdom:supersede-pdf", id),
@@ -419,6 +436,7 @@ contextBridge.exposeInMainWorld("tex64Snippets", {
 contextBridge.exposeInMainWorld("tex64WordCount", {
   count: (request = {}) => ipcRenderer.invoke("tex64:wordCount", request),
   documentFor: (path) => ipcRenderer.invoke("tex64:documentFor", { path }),
+  buildTargetChoices: (path, remembered) => ipcRenderer.invoke("tex64:build:targetChoices", { path, remembered }),
 });
 
 contextBridge.exposeInMainWorld("tex64Zotero", {

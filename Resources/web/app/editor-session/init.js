@@ -29,7 +29,7 @@ export const initEditorSession = (context, deps) => {
         });
     });
     const tabStateOps = createEditorSessionTabStateOps(runtime);
-    const { applyFormattedContent, cancelPendingFirstPreview, openFirstPreview, requestOpenFile, requestOpenFileInBackground, captureFormatTarget, saveCurrentFile, saveDirtyFiles, scheduleAutoSave, getSaveStatus, handleOpenFileResult, clearOpenRequests, handleSaveResult, clearContentConflicts, holdSaves, unholdSaves, lastTypedAt, mergesCleanly, disturbsTyping, } = createEditorSessionFileOps({
+    const { applyFormattedContent, cancelPendingFirstPreview, openFirstPreview, openKeptPreview, requestOpenFile, requestOpenFileInBackground, captureFormatTarget, saveCurrentFile, saveDirtyFiles, scheduleAutoSave, getSaveStatus, handleOpenFileResult, clearOpenRequests, handleSaveResult, clearContentConflicts, holdSaves, unholdSaves, lastTypedAt, mergesCleanly, disturbsTyping, } = createEditorSessionFileOps({
         deps: runtime.deps,
         editorGroups: runtime.editorGroups,
         monacoModels: runtime.monacoModels,
@@ -491,6 +491,7 @@ export const initEditorSession = (context, deps) => {
         loadWorkspaceTextModel,
         cancelPendingFirstPreview,
         openFirstPreview,
+        openKeptPreview,
         requestOpenFile,
         jumpToFileLine: navigationOps.jumpToFileLine,
         jumpToLocation: navigationOps.jumpToLocation,

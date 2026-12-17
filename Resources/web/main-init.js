@@ -14,6 +14,7 @@ import { initBridgeSender } from "./app/bridge-sender.js";
 import { initDiffModal } from "./app/diff-modal.js";
 import { initContextMenu } from "./app/context-menu.js";
 import { initEditorSession } from "./app/editor-session.js";
+import { getEditorModelPath } from "./app/editor-session/model-path.js";
 import { initEditorTabsUi } from "./app/editor-tabs-ui.js";
 import { initEnvRegistry } from "./app/env-registry-ui.js";
 import { initFileTreeUi } from "./app/file-tree-ui.js";
@@ -67,6 +68,9 @@ import { resolveLivePreviewWorkspacePath } from "./app/live-preview-path.js";
 import { prepareRendererForQuit } from "./app/quit-preparation.js";
 import { describeSaveFailure, setupSaveStatusUi } from "./app/save-status-ui.js";
 import { showEditorNotice } from "./app/editor-notice.js";
+import { revealInFileManagerLabel } from "./app/file-manager-label.js";
+import { createKeptCopyNotices, keptCopyNoticeText } from "./app/kept-copy-notice.js";
+import { INTERRUPTED_SAVE_HELP_PATH, tex64Url } from "./app/platform-links.js";
 export const initMain = () => {
     window.addEventListener("DOMContentLoaded", () => {
         var _a, _b, _c, _d, _e, _f, _g, _h, _j;
@@ -148,6 +152,7 @@ export const initMain = () => {
                     pdfPath: payload.pdfPath,
                     context: payload.context,
                     fallbackGeneration: payload.fallbackGeneration,
+                    ...(payload.kept ? { kept: true } : {}),
                 }, true);
             },
             onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("primary", message),
@@ -177,6 +182,7 @@ export const initMain = () => {
                     pdfPath: payload.pdfPath,
                     context: payload.context,
                     fallbackGeneration: payload.fallbackGeneration,
+                    ...(payload.kept ? { kept: true } : {}),
                 }, true);
             },
             onLiveRuntimeError: (message) => issuesProxy.setLiveRuntimeError("secondary", message),
@@ -523,6 +529,80 @@ export const initMain = () => {
             lastBuildMainFile = path;
             documentOwners.clear();
         };
+        // A failed Build's issues (issues-proxy.ts): taken down by an edit of a
+        // document that reads the failed file, shown again when that file is in
+        // front. A document's owner counts only once main has answered for it.
+        const knownOwnerOf = (path) => {
+            var _a, _b, _c;
+            const key = `${(_a = getWorkspaceRootKey()) !== null && _a !== void 0 ? _a : ""}\0${path}`;
+            const answered = (_b = documentOwners.get(key)) !== null && _b !== void 0 ? _b : lastDocumentOwners.get(key);
+            return answered ? answered.document : (_c = buildOps === null || buildOps === void 0 ? void 0 : buildOps.documentFor(path)) !== null && _c !== void 0 ? _c : null;
+        };
+        let editsWatched = false;
+        const watchEditsForBuildIssues = () => {
+            var _a, _b, _c, _d;
+            const api = (_b = (_a = appActions.getMonacoApi) === null || _a === void 0 ? void 0 : _a.call(appActions)) === null || _b === void 0 ? void 0 : _b.editor;
+            if (editsWatched || !(api === null || api === void 0 ? void 0 : api.onDidCreateModel))
+                return;
+            editsWatched = true;
+            const watch = (model) => {
+                var _a;
+                (_a = model.onDidChangeContent) === null || _a === void 0 ? void 0 : _a.call(model, (event) => {
+                    // (a file loaded into the model is no edit)
+                    if (event === null || event === void 0 ? void 0 : event.isFlush)
+                        return;
+                    const path = getEditorModelPath(model);
+                    if (path && /\.tex$/i.test(path))
+                        issuesProxy.documentEdited(path, knownOwnerOf(path));
+                });
+            };
+            for (const model of (_d = (_c = api.getModels) === null || _c === void 0 ? void 0 : _c.call(api)) !== null && _d !== void 0 ? _d : [])
+                watch(model);
+            api.onDidCreateModel(watch);
+        };
+        // "The last save did not finish": a recovery file the host had to keep for
+        // the file (kept-copy-notice.ts). Show in Finder (in File Explorer on
+        // Windows) leads to what that save was writing, written out beside the file
+        // (project-file-writes.cjs).
+        const keptCopyNotices = createKeptCopyNotices({
+            activePath: () => { var _a, _b; return (_b = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveFilePath) === null || _a === void 0 ? void 0 : _a.call(editorSession)) !== null && _b !== void 0 ? _b : null; },
+            show: (path, copy) => showEditorNotice(null, keptCopyNoticeText(path, uiText("The last save did not finish.", "前回の保存が完了していません。")), {
+                owner: "kept-copy",
+                durationMs: 10000,
+                action: {
+                    label: revealInFileManagerLabel(),
+                    run: () => {
+                        keptCopyNotices.revealed(copy);
+                        postToNative({ type: "revealKeptCopy", path, copy });
+                    },
+                },
+                help: {
+                    label: uiText("Help", "ヘルプ"),
+                    run: () => { postToNative({ type: "shell:openExternal", url: tex64Url(INTERRUPTED_SAVE_HELP_PATH, getUiLocale()) }, true); },
+                },
+            }).shown,
+        });
+        // The file on screen changed (each editor group's tab switch).
+        const noteActiveFile = () => {
+            var _a;
+            watchEditsForBuildIssues();
+            const path = (_a = editorSession === null || editorSession === void 0 ? void 0 : editorSession.getActiveFilePath) === null || _a === void 0 ? void 0 : _a.call(editorSession);
+            if (path && /\.tex$/i.test(path))
+                issuesProxy.documentShown(path, knownOwnerOf(path));
+            keptCopyNotices.shown(path);
+        };
+        // A failed Build: which documents read the file it typeset.
+        const noteFailedBuild = (path) => {
+            issuesProxy.noteFailedBuild(path);
+            const bridge = window.tex64WordCount;
+            if (!path || !bridge)
+                return;
+            void bridge.documentFor(path).then((answer) => {
+                if ((answer === null || answer === void 0 ? void 0 : answer.ok) && Array.isArray(answer.including)) {
+                    issuesProxy.setFailedBuildReaders(path, answer.including.filter((entry) => typeof entry === "string"));
+                }
+            }, () => { });
+        };
         let blockPreviewActive = false;
         let activeBlockOriginalSnippet = null;
         let activeBlockEditMode = "none";
@@ -557,7 +637,10 @@ export const initMain = () => {
                 render: (group) => editorTabsUi.render(group),
             },
             buildOps: {
-                updateSynctexButtonState: () => buildOps.updateSynctexButtonState(),
+                updateSynctexButtonState: () => {
+                    buildOps.updateSynctexButtonState();
+                    noteActiveFile();
+                },
                 handleSaveFormatError: (error) => buildOps.handleSaveFormatError(error),
             },
             settings: {
@@ -760,13 +843,22 @@ export const initMain = () => {
                     return "window";
                 editorSession.openFirstPreview(target.pdfPath, getWorkspaceFiles().includes(target.pdfPath));
             },
+            showKeptPaper: (target, data) => {
+                if (!(target === null || target === void 0 ? void 0 : target.workspaceRoot) || target.workspaceRoot !== getWorkspaceRootKey())
+                    return false;
+                if (settingsUi.getPdfViewerMode() === "window")
+                    return false;
+                return editorSession.openKeptPreview(target.pdfPath, data);
+            },
             closeFirstPaper: (switchingDocument) => {
                 editorSession.cancelPendingFirstPreview();
                 const right = editorSession.getEditorGroup("secondary");
                 const path = right.viewer.getUnbuiltPdfPath();
                 if (!path || right.currentFilePath !== path)
                     return;
-                if (!switchingDocument && getWorkspaceFiles().includes(path))
+                // (a tab the person opened is theirs: it shows its file again)
+                const byHand = right.automaticPreviewPath !== path;
+                if ((!switchingDocument || byHand) && getWorkspaceFiles().includes(path))
                     editorSession.requestOpenFile(path, "secondary", true);
                 else
                     editorSession.closeTab(right, path);
@@ -1054,7 +1146,10 @@ export const initMain = () => {
             scheduleAfterComposition: editorSession.scheduleAfterComposition,
             getDirtyPaths: () => editorSession.getDirtyPaths(),
             setEditorEmptyState: editorSession.setEditorGroupEmptyState,
-            updateSynctexButtonState: () => buildOps.updateSynctexButtonState(),
+            updateSynctexButtonState: () => {
+                buildOps.updateSynctexButtonState();
+                noteActiveFile();
+            },
             getSplitViewEnabled: () => editorSession.getSplitViewEnabled(),
             setSplitViewEnabled: editorSession.setSplitViewEnabled,
         });
@@ -1065,6 +1160,10 @@ export const initMain = () => {
             getRootFilePath,
             getLastBuildMainFile: () => lastBuildMainFile,
             getWorkspaceRootKey,
+            getBuildTargetChoices: (path, remembered) => {
+                const bridge = window.tex64WordCount;
+                return (bridge === null || bridge === void 0 ? void 0 : bridge.buildTargetChoices) ? bridge.buildTargetChoices(path, remembered) : Promise.resolve(null);
+            },
             getStoredCursorPosition: (path) => editorSession.getStoredCursorPosition(path),
             cacheCurrentBuffer: editorSession.cacheCurrentBuffer,
             captureFormatTarget: editorSession.captureFormatTarget,
@@ -1346,6 +1445,7 @@ export const initMain = () => {
             },
             bridgeWindow,
             postToNative: (payload, silent) => postToNative(payload, silent),
+            onKeptCopies: (path, copies) => keptCopyNotices.opened(path, copies),
             updateIssues: updateIssuesProxy,
             handleWorkspaceUpdate: (payload) => {
                 // The chat list belongs to the workspace root: it is fetched when the
@@ -1469,7 +1569,11 @@ export const initMain = () => {
             build: {
                 handleBuildPreviewState: (payload) => buildOps.handleBuildPreviewState(payload),
                 setBuildState: (state, message) => buildOps.setBuildState(state, message),
-                setBuildTarget: (path) => noteBuildTarget(path),
+                setBuildTarget: (path) => {
+                    noteBuildTarget(path);
+                    issuesProxy.noteBuilt(path);
+                },
+                noteFailedBuild: (path) => noteFailedBuild(path),
                 chooseBuildTarget: (payload) => buildOps.chooseBuildTarget(payload),
                 handleFormatResult: (payload) => buildOps.handleFormatResult(payload),
                 handleBuildLog: (log) => buildOps.handleBuildLog(log),
@@ -1576,6 +1680,8 @@ export const initMain = () => {
                 handleOpenFileResult: (payload) => editorSession.handleOpenFileResult(payload),
                 handleSaveResult: (payload) => {
                     editorSession.handleSaveResult(payload);
+                    if (payload.ok)
+                        codeLivePreview === null || codeLivePreview === void 0 ? void 0 : codeLivePreview.sourceSaved(payload.path);
                 },
                 handleRenameResult: (payload) => editorSession.handleRenameResult(payload),
                 applyContentToOpenFile: (path, content, options) => editorSession.applyContentToOpenFile(path, content, options),

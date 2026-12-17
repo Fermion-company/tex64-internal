@@ -348,7 +348,7 @@ export const createEditorSessionFileOps = (ctx) => {
             deps.outline.render();
             deps.fileTree.render();
         }
-        if (kind !== "unbuilt-pdf") {
+        if (kind !== "unbuilt-pdf" && kind !== "kept-pdf") {
             deps.setBlockPreviewActive(false);
             deps.setAutoDetectedUi(false);
         }
@@ -362,6 +362,9 @@ export const createEditorSessionFileOps = (ctx) => {
         }
         else if (kind === "unbuilt-pdf") {
             group.viewer.showUnbuiltPdf(path);
+        }
+        else if (kind === "kept-pdf") {
+            group.viewer.showKeptPdf(path, data);
         }
         else {
             group.viewer.showPdfViewer(path, data, mimeType, preserveFocus || !isActiveGroup(group));
@@ -1551,6 +1554,29 @@ export const createEditorSessionFileOps = (ctx) => {
                 setSplitViewEnabled(true);
                 applyViewerFile(group, path, "unbuilt-pdf");
             }
+        },
+        // The paper the engine kept of the manuscript, in the automatic
+        // preview's place. Without data: whether it could be shown there.
+        openKeptPreview: (path, data) => {
+            const group = editorGroups.secondary;
+            const waiting = state.pendingOpenRequests;
+            // (the saved PDF's own first preview, still being read, gives way)
+            state.pendingOpenRequests = waiting.filter(request => !request.firstPreview);
+            // (the pane already shows this manuscript's PDF, opened by hand: Live
+            // takes that paper over, and what it last showed stands there first;
+            // the tab stays the person's)
+            const own = group.currentFilePath === path && group.viewer.getViewerMode() === "pdf" &&
+                group.automaticPreviewPath !== path && !state.pendingOpenRequests.some(request => request.group === group.key);
+            const can = own || canShowFirstPreview(group, path);
+            if (!can || !data) {
+                state.pendingOpenRequests = waiting;
+                return can;
+            }
+            if (!own)
+                replaceFirstPreview(group, path);
+            setSplitViewEnabled(true);
+            applyViewerFile(group, path, "kept-pdf", data, "application/pdf", undefined, true);
+            return true;
         },
         requestOpenFile,
         requestOpenFileInBackground,

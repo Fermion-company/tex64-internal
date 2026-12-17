@@ -1,10 +1,10 @@
 import { isTexFilePath } from "./files.js";
-import { uiText } from "./i18n.js";
+import { onUiLocaleChange, setLocalizedAttribute, uiText } from "./i18n.js";
 import { countMarkedLines, renderBuildLog, segmentBuildLog } from "./build-log-view.js";
 import { hideEditorNotice, showEditorNotice } from "./editor-notice.js";
 import { collabSession } from "./collab/session.js";
 import { explainedHeading } from "./explain.js";
-import { autoJumpAfterBuild, jumpButtonEnabled, needsBuildAction, recheckAllowed, recheckText } from "./jump-build-rules.js";
+import { autoJumpAfterBuild, jumpButtonEnabled, needsBuildAction, parkedJumpStillWanted, recheckAllowed, recheckText } from "./jump-build-rules.js";
 export const resolveBuildProgressPhase = (message, cancelRequested = false) => {
     if (cancelRequested || /cancel/i.test(message !== null && message !== void 0 ? message : ""))
         return "cancelling";
@@ -22,7 +22,7 @@ export const resolveSynctexForwardPdfPath = (lastBuildMainFile, rootPath) => {
     return texPath ? texPath.replace(/\.tex$/i, ".pdf") : null;
 };
 export const initBuildOpsUi = (context, deps) => {
-    const { buildButton, formatButton, synctexButton, issuesLog, issuesLogContent, } = context.dom;
+    const { buildButton, buildTargetButton, formatButton, synctexButton, issuesLog, issuesLogContent, } = context.dom;
     let formatInFlight = null;
     const formatQueue = new Map();
     let formatWarningShown = false;
@@ -110,35 +110,137 @@ export const initBuildOpsUi = (context, deps) => {
             buildSource !== null && buildSource.workspace === ((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) &&
             Boolean(activeFile && /\.tex$/i.test(activeFile) && activeFile !== buildSource.path && activeFile !== buildSource.file);
     };
-    const buildProgressText = () => {
-        if (buildProgressPhase === "cancelling") {
-            return uiText("Canceling…", "キャンセル中…");
-        }
-        const phase = buildProgressPhase === "installing"
-            ? uiText("Installing TeX packages…", "TeXパッケージ導入中…")
-            : uiText("Building…", "ビルド中…");
-        const elapsedSeconds = buildStartedAt > 0
-            ? Math.max(0, Math.floor((Date.now() - buildStartedAt) / 1000))
-            : 0;
-        return elapsedSeconds > 0 ? `${phase} ${elapsedSeconds}s` : phase;
-    };
+    // Build is an icon (▶; while it runs, the spinner around the stop square,
+    // which stops it). Its name and tooltip say what it does: before pressing,
+    // the document it would typeset (#146).
     const renderBuildButton = () => {
+        var _a;
         if (!(buildButton instanceof HTMLButtonElement))
             return;
         const busy = preparingBuild || (currentBuildState === "building" && !canBuildFromAnotherTab());
-        const text = busy ? buildProgressText() : uiText("Build", "ビルド");
+        const name = busy ? uiText("Cancel build", "ビルドをキャンセル") : uiText("Build", "ビルド");
         buildButton.disabled = false;
         buildButton.classList.toggle("is-busy", busy);
         buildButton.setAttribute("aria-busy", String(busy));
-        buildButton.setAttribute("aria-label", busy ? uiText("Cancel build", "ビルドをキャンセル") : text);
+        // (through the locale layer: it rewrites title and aria-label from the
+        // source it recorded, which would put the markup's "Build" back)
+        setLocalizedAttribute(buildButton, "aria-label", name);
         if (busy)
             buildButton.dataset.progressPhase = buildProgressPhase;
         else
             delete buildButton.dataset.progressPhase;
-        const label = buildButton.querySelector(".build-button-label");
-        if (label)
-            label.textContent = text;
-        buildButton.title = text;
+        const target = !busy ? (_a = currentTargetChoices()) === null || _a === void 0 ? void 0 : _a.current : null;
+        setLocalizedAttribute(buildButton, "title", target ? `${uiText("Build target", "ビルド対象")}: ${target}` : name);
+        renderTargetControl(busy);
+    };
+    // (the tooltip's words follow the app's language)
+    onUiLocaleChange === null || onUiLocaleChange === void 0 ? void 0 : onUiLocaleChange(() => renderBuildButton());
+    let targetChoices = null;
+    let targetChoicesKey = null;
+    let targetChoicesTimer = null;
+    let targetChoicesToken = 0;
+    const targetRequest = () => {
+        var _a, _b, _c, _d;
+        const workspace = (_b = (_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== null && _b !== void 0 ? _b : null;
+        const file = (_c = buildRequestFile()) !== null && _c !== void 0 ? _c : null;
+        const remembered = file ? (_d = chosenTarget(file)) !== null && _d !== void 0 ? _d : null : null;
+        return { workspace, file, remembered, key: JSON.stringify([workspace, file, remembered]) };
+    };
+    // The answer for the file Build would build from now; an answer for another is stale.
+    const currentTargetChoices = () => {
+        if (!targetChoices)
+            return null;
+        return targetChoices.key === targetRequest().key ? targetChoices : null;
+    };
+    // null: a newer request was made meanwhile, or the file in front changed.
+    const askTargetChoices = async (request) => {
+        if (!request.workspace || !deps.getBuildTargetChoices)
+            return null;
+        const token = ++targetChoicesToken;
+        let answer = null;
+        try {
+            answer = await deps.getBuildTargetChoices(request.file, request.remembered);
+        }
+        catch {
+            answer = null;
+        }
+        if (token !== targetChoicesToken || targetRequest().key !== request.key)
+            return "stale";
+        if (!(answer === null || answer === void 0 ? void 0 : answer.ok) || answer.workspaceRoot !== request.workspace || !Array.isArray(answer.candidates))
+            return null;
+        return {
+            key: request.key, workspace: request.workspace, file: request.file,
+            current: typeof answer.current === "string" ? answer.current : null,
+            candidates: answer.candidates.filter((file) => typeof file === "string" && Boolean(file)),
+        };
+    };
+    const refreshTargetChoices = (force = false) => {
+        const request = targetRequest();
+        if (!force && request.key === targetChoicesKey)
+            return;
+        targetChoicesKey = request.key;
+        if (targetChoicesTimer !== null)
+            window.clearTimeout(targetChoicesTimer);
+        // (after the switch or Build that asked, never in the way of typing)
+        targetChoicesTimer = window.setTimeout(() => {
+            targetChoicesTimer = null;
+            void askTargetChoices(request).then((answer) => {
+                if (answer === "stale")
+                    return;
+                targetChoices = answer;
+                renderBuildButton();
+            });
+        }, 120);
+    };
+    const renderTargetControl = (busy) => {
+        if (!(buildTargetButton instanceof HTMLButtonElement) || !(buildButton instanceof HTMLButtonElement))
+            return;
+        const choices = currentTargetChoices();
+        const shown = Boolean(choices && choices.candidates.length >= 2);
+        buildTargetButton.hidden = !shown;
+        buildButton.classList.toggle("has-target-menu", shown);
+        // While a Build runs Build stops it; no other one starts from here.
+        buildTargetButton.disabled = busy;
+        const name = uiText("Build target", "ビルド対象");
+        setLocalizedAttribute(buildTargetButton, "aria-label", name);
+        setLocalizedAttribute(buildTargetButton, "title", name);
+    };
+    const chooseTarget = (target, request) => {
+        var _a, _b;
+        // (a document renamed or deleted while the menu was open is not built)
+        const files = deps.getWorkspaceFiles();
+        if (((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== request.workspace || (files.length > 0 && !files.includes(target))) {
+            refreshTargetChoices(true);
+            return;
+        }
+        if (request.file)
+            chosenTargets.set(`${(_b = request.workspace) !== null && _b !== void 0 ? _b : ""}\0${request.file}`, target);
+        void startBuild(target);
+        refreshTargetChoices(true);
+    };
+    // Opens the menu with main's answer for this moment (a % !TEX root line or
+    // a document added since the last answer counts).
+    // (as Build itself: busy while its own Build runs; another tab may start one)
+    const buildRunning = () => preparingBuild || (currentBuildState === "building" && !canBuildFromAnotherTab());
+    const openTargetMenu = async (x, y, viaKeyboard, opener) => {
+        if (buildRunning())
+            return;
+        const request = targetRequest();
+        if (!request.workspace)
+            return;
+        const answer = await askTargetChoices(request);
+        if (answer === "stale")
+            return;
+        targetChoices = answer;
+        renderBuildButton();
+        if (!answer || answer.candidates.length === 0 || buildRunning())
+            return;
+        deps.contextMenu.open(x, y, answer.candidates.map((path) => ({
+            type: "action",
+            label: path,
+            checked: path === answer.current,
+            action: () => chooseTarget(path, request),
+        })), { focus: viaKeyboard, returnFocus: opener });
     };
     const stopBuildProgressTimer = () => {
         if (buildProgressTimer !== null)
@@ -179,14 +281,21 @@ export const initBuildOpsUi = (context, deps) => {
         return (_a = deps.getEditorGroups().find((group) => group.key !== active.key)) !== null && _a !== void 0 ? _a : active;
     };
     const handleBuildPreviewState = (payload) => {
-        if (payload.state === "building")
+        if (payload.state === "building") {
             buildHasPreviousPdf = payload.previousPdf === true && Boolean(payload.pdfPath);
+            runningBuildTarget = typeof payload.targetFile === "string" && payload.targetFile ? payload.targetFile : null;
+        }
+        else
+            runningBuildTarget = null;
     };
+    // The document the running Build typesets (main names it as the Build starts).
+    let runningBuildTarget = null;
     // The Live paper is on screen in a viewer (not a static PDF held under it).
     const livePaperShown = () => deps.getEditorGroups().some((group) => { var _a, _b; return group.viewer.getViewerMode() === "pdf" && ((_b = (_a = group.viewer).livePaperShown) === null || _b === void 0 ? void 0 : _b.call(_a)) === true; });
     // The Build running now had a PDF before it (jump-build-rules.ts).
     let buildHasPreviousPdf = false;
     const updateSynctexButtonState = () => {
+        refreshTargetChoices();
         renderBuildButton();
         if (!(synctexButton instanceof HTMLButtonElement)) {
             return;
@@ -365,6 +474,7 @@ export const initBuildOpsUi = (context, deps) => {
             line,
             column,
             afterBuild: options.afterBuild === true,
+            requeued: options.requeued === true,
         });
         synctexForwardInFlight = {
             requestId,
@@ -414,7 +524,8 @@ export const initBuildOpsUi = (context, deps) => {
         }
         currentBuildState = state;
         // (a Jump that started this Build jumps on its PDF: the automatic one stays out)
-        const jumpFollowsBuild = state === "success" && (pendingJumpAfterBuild === null || pendingJumpAfterBuild === void 0 ? void 0 : pendingJumpAfterBuild.started) === true;
+        // (a Jump parked for another document's turn does not follow this one)
+        const jumpFollowsBuild = state === "success" && (pendingJumpAfterBuild === null || pendingJumpAfterBuild === void 0 ? void 0 : pendingJumpAfterBuild.started) === true && !pendingJumpAfterBuild.queued;
         if (state === "building" && pendingJumpAfterBuild)
             pendingJumpAfterBuild.started = true;
         else if (state === "success" || state === "failed" || state === "idle")
@@ -444,6 +555,9 @@ export const initBuildOpsUi = (context, deps) => {
             buildStartedAt = 0;
             buildCancelRequested = false;
             buildProgressPhase = "building";
+            // (the document last built is a candidate; a pick may have been dropped)
+            if (wasBusy)
+                refreshTargetChoices(true);
         }
         updateSynctexButtonState();
         if (state === "success") {
@@ -521,6 +635,9 @@ export const initBuildOpsUi = (context, deps) => {
     let chooserDialog = null;
     // A Jump whose document had no PDF yet: the Build it started, and the file
     // to jump from once that Build succeeds.
+    // `queued`: the Build running was another document's; this Jump builds its
+    // own once that one ends. `requeued`: this Jump has already been asked again
+    // once after a Build of another document (it is not asked a second time).
     let pendingJumpAfterBuild = null;
     const resumeJumpAfterBuild = (state) => {
         var _a;
@@ -534,11 +651,26 @@ export const initBuildOpsUi = (context, deps) => {
             return;
         }
         pendingJumpAfterBuild = null;
-        if (state !== "success" || ((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== pending.workspaceKey)
+        if (((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== pending.workspaceKey)
             return;
         const built = deps.getLastBuildMainFile();
-        // (no target: the Build resolved the document itself)
-        if (built && pending.target && built !== pending.target)
+        // The Build that ended was another document's (whether it succeeded or
+        // not): ask again, as a Jump with no Build running; one without a PDF
+        // builds its own document now. Once, so two names for one document
+        // cannot keep building it.
+        const another = pending.queued || (state === "success" && built && pending.target && built !== pending.target);
+        if (another) {
+            // Only while the reader is still where the Jump was made: the file in
+            // front, its tab open. Otherwise it is dropped without a word (#133).
+            if (state !== "idle" && !pending.requeued && parkedJumpStillWanted({
+                jumpPath: pending.path, activePath: deps.getActiveFilePath(),
+                openTabs: deps.getEditorGroups().flatMap((group) => group.openTabs),
+            })) {
+                window.setTimeout(() => requestSynctexForward(pending.path, { fallbackToTop: true, source: "manual", requeued: true }), 0);
+            }
+            return;
+        }
+        if (state !== "success")
             return;
         window.setTimeout(() => requestSynctexForward(pending.path, { fallbackToTop: true, source: "manual", afterBuild: true }), 0);
     };
@@ -641,8 +773,20 @@ export const initBuildOpsUi = (context, deps) => {
             action: { label: uiText("Build now", "今すぐビルド"), run: () => { stopAwaitingFiles(); buildWithoutWaiting = true; void startBuild(explicitTarget); } },
         });
     };
+    // The TeX file main resolves Build's document from (magic root, the
+    // including document, the workspace root). A non-TeX tab (.bib, .sty, an
+    // image, the PDF) builds, as in v0.1.32, the other pane's TeX file, else the
+    // last document built, else the workspace root.
+    function buildRequestFile() {
+        var _a, _b, _c, _d, _e;
+        const initiatingFile = deps.getActiveFilePath();
+        const isTex = (file) => Boolean(file && /\.tex$/i.test(file));
+        const workspaceFiles = deps.getWorkspaceFiles();
+        const present = (file) => isTex(file) && (workspaceFiles.length === 0 || workspaceFiles.includes(file)) ? file : undefined;
+        return (_e = (_d = (_c = (_a = (isTex(initiatingFile) ? initiatingFile : undefined)) !== null && _a !== void 0 ? _a : (_b = deps.getEditorGroups().find((group) => isTex(group.currentFilePath))) === null || _b === void 0 ? void 0 : _b.currentFilePath) !== null && _c !== void 0 ? _c : present(deps.getLastBuildMainFile())) !== null && _d !== void 0 ? _d : present(deps.getRootFilePath())) !== null && _e !== void 0 ? _e : undefined;
+    }
     const startBuild = async (explicitTarget) => {
-        var _a, _b, _c, _d, _e, _f, _g;
+        var _a, _b;
         if (preparingBuild || (currentBuildState === "building" && !canBuildFromAnotherTab()))
             return;
         const now = buildWithoutWaiting || awaitingFiles !== null;
@@ -690,15 +834,9 @@ export const initBuildOpsUi = (context, deps) => {
         const concurrent = currentBuildState === "building";
         // Both are taken before the saves (the user may switch tabs meanwhile):
         // the initiating tab, for the button's busy state, and the TeX file main
-        // resolves the document from (magic root, the including document, the
-        // workspace root). A non-TeX tab (.bib, .sty, an image, the PDF) builds,
-        // as in v0.1.32, the other pane's TeX file, else the last document built,
-        // else the workspace root.
+        // resolves the document from (buildRequestFile).
         const initiatingFile = deps.getActiveFilePath();
-        const isTex = (file) => Boolean(file && /\.tex$/i.test(file));
-        const workspaceFiles = deps.getWorkspaceFiles();
-        const present = (file) => isTex(file) && (workspaceFiles.length === 0 || workspaceFiles.includes(file)) ? file : undefined;
-        const mainFile = (_f = (_e = (_d = (_b = (isTex(initiatingFile) ? initiatingFile : undefined)) !== null && _b !== void 0 ? _b : (_c = deps.getEditorGroups().find((group) => isTex(group.currentFilePath))) === null || _c === void 0 ? void 0 : _c.currentFilePath) !== null && _d !== void 0 ? _d : present(deps.getLastBuildMainFile())) !== null && _e !== void 0 ? _e : present(deps.getRootFilePath())) !== null && _f !== void 0 ? _f : undefined;
+        const mainFile = buildRequestFile();
         if (deps.saveDirtyFiles) {
             const generation = ++preparationGeneration;
             preparingBuild = true;
@@ -715,7 +853,7 @@ export const initBuildOpsUi = (context, deps) => {
                 setBuildState("failed");
                 return;
             }
-            if (buildWorkspace !== ((_g = deps.getWorkspaceRootKey) === null || _g === void 0 ? void 0 : _g.call(deps))) {
+            if (buildWorkspace !== ((_b = deps.getWorkspaceRootKey) === null || _b === void 0 ? void 0 : _b.call(deps))) {
                 setBuildState("idle");
                 return;
             }
@@ -988,6 +1126,7 @@ export const initBuildOpsUi = (context, deps) => {
                 afterBuild: payloadMeta.afterBuild,
                 building: currentBuildState === "building",
                 targetFile,
+                runningTarget: runningBuildTarget,
             });
             if (action === "notice") {
                 // That Build succeeded and still left no PDF with SyncTeX where Jump
@@ -995,14 +1134,21 @@ export const initBuildOpsUi = (context, deps) => {
                 // another Build would only end here again, and again.
                 showSynctexNotice(synctexErrorNotice("SyncTeX data was not found.").message, "error");
             }
-            else if (action === "follow") {
-                // A Build is running already (this file's document had no PDF yet):
-                // the Jump follows it, from the PDF it makes.
+            else if (action === "follow" || action === "queue") {
+                // A Jump parked for after another document's Build moved no paper of
+                // that Build: its own Jump after it is not held back.
+                if (action === "queue")
+                    manualJumpDuringBuild = false;
+                // A Build is running already: this file's document (it had no PDF
+                // yet), and the Jump follows it, from the PDF it makes; or another
+                // document's, and the Jump builds its own once that one ends.
                 pendingJumpAfterBuild = {
                     path: payloadMeta.path,
                     target: targetFile || null,
                     workspaceKey: (_k = (_j = deps.getWorkspaceRootKey) === null || _j === void 0 ? void 0 : _j.call(deps)) !== null && _k !== void 0 ? _k : null,
                     started: true,
+                    queued: action === "queue",
+                    requeued: payloadMeta.requeued === true,
                 };
             }
             else if (action === "build") {
@@ -1011,6 +1157,7 @@ export const initBuildOpsUi = (context, deps) => {
                     target: targetFile || null,
                     workspaceKey: (_m = (_l = deps.getWorkspaceRootKey) === null || _l === void 0 ? void 0 : _l.call(deps)) !== null && _m !== void 0 ? _m : null,
                     started: false,
+                    requeued: payloadMeta.requeued === true,
                 };
                 void startBuild(targetFile || undefined);
             }
@@ -1084,35 +1231,32 @@ export const initBuildOpsUi = (context, deps) => {
                     lastStart = { at: event.timeStamp, file, workspace };
                 }
             });
+            // Right-click: the same documents as the target menu (a chapter is
+            // never built on its own from here, #145).
             buildButton.addEventListener("contextmenu", (event) => {
-                var _a, _b;
                 event.preventDefault();
-                if (preparingBuild || currentBuildState === "building")
+                void openTargetMenu(event.clientX, event.clientY, false, buildButton);
+            });
+        }
+        if (buildTargetButton instanceof HTMLButtonElement) {
+            const openBelow = (viaKeyboard) => {
+                const rect = buildTargetButton.getBoundingClientRect();
+                void openTargetMenu(rect.left, rect.bottom + 4, viaKeyboard, buildTargetButton);
+            };
+            buildTargetButton.addEventListener("click", (event) => {
+                event.stopPropagation();
+                if (deps.contextMenu.isOpen()) {
+                    deps.contextMenu.close();
                     return;
-                const workspaceKey = (_b = (_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== null && _b !== void 0 ? _b : null;
-                if (!workspaceKey)
+                }
+                // (Enter and Space press the button too: detail 0)
+                openBelow(event.detail === 0);
+            });
+            buildTargetButton.addEventListener("keydown", (event) => {
+                if (event.key !== "ArrowDown")
                     return;
-                const activePath = deps.getActiveFilePath();
-                const texFiles = [...new Set(deps.getWorkspaceFiles().filter((path) => /\.tex$/i.test(path)))].sort((left, right) => {
-                    if (left === activePath)
-                        return -1;
-                    if (right === activePath)
-                        return 1;
-                    return left.localeCompare(right);
-                });
-                if (texFiles.length === 0)
-                    return;
-                const items = texFiles.map((path) => ({
-                    type: "action",
-                    label: path,
-                    action: () => {
-                        var _a;
-                        if (((_a = deps.getWorkspaceRootKey) === null || _a === void 0 ? void 0 : _a.call(deps)) !== workspaceKey)
-                            return;
-                        void startBuild(path);
-                    },
-                }));
-                deps.contextMenu.open(event.clientX, event.clientY, items);
+                event.preventDefault();
+                openBelow(true);
             });
         }
         if (formatButton instanceof HTMLButtonElement) {
@@ -1133,6 +1277,7 @@ export const initBuildOpsUi = (context, deps) => {
         // The document a fragment was last built as, when the user chose it.
         documentFor: (path) => chosenTarget(path),
         updateSynctexButtonState,
+        refreshBuildTargets: () => refreshTargetChoices(true),
         handleBuildPreviewState,
         setBuildState,
         startBuild,

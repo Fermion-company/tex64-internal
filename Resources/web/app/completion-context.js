@@ -52,7 +52,11 @@ const NAME_ARGUMENT_COMMANDS = [
     "inputminted",
 ];
 const NAME_ARGUMENT_CONTEXT = new RegExp(`\\\\(?:${NAME_ARGUMENT_COMMANDS.join("|")})\\*?(?:\\[[^\\]]*\\])*(?:\\{[^{}]*\\})*\\{[^{}]*$`);
-export const isNameArgumentContext = (textBeforeCaret) => NAME_ARGUMENT_CONTEXT.test(textBeforeCaret);
+// The text a link shows is text (tex64-internal #134): the second argument of
+// \href{url}{…} and the argument of \hyperref[label]{…}. Everything else the
+// rule above leaves out stays out.
+const LINK_TEXT_CONTEXT = /\\(?:href\*?(?:\[[^\]]*\])*\{[^{}]*\}|hyperref\*?\[[^\]]*\])\{[^{}]*$/;
+export const isNameArgumentContext = (textBeforeCaret) => !LINK_TEXT_CONTEXT.test(textBeforeCaret) && NAME_ARGUMENT_CONTEXT.test(textBeforeCaret);
 // monaco drops an item without a label with a console warning
 // ("did IGNORE invalid completion item"); texlab can send one in \ref{…} and
 // \input{…} lists.

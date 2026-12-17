@@ -1,6 +1,7 @@
 import { onUiLocaleChange, uiText } from "./i18n.js";
 import { collabSession } from "./collab/session.js";
 import { explainedHeading } from "./explain.js";
+import { revealInFileManagerLabel } from "./file-manager-label.js";
 import { createFileTreeRenderer } from "./file-tree-render.js";
 import { canDropOnFolder, clearDropTargets, getDragData, getParentPath, normalizeInputPath, validatePath, } from "./file-tree-utils.js";
 export const initFileTreeUi = (context, deps) => {
@@ -512,7 +513,7 @@ export const initFileTreeUi = (context, deps) => {
         ...buildCreateActions(path, "file"),
         {
             type: "action",
-            label: uiText("Show in Finder", "Finderで表示"),
+            label: revealInFileManagerLabel(),
             action: () => requestRevealInFinder(path),
         },
         {
@@ -556,7 +557,7 @@ export const initFileTreeUi = (context, deps) => {
         ...(path === "" ? rootCreateActions : buildCreateActions(path, "dir")),
         {
             type: "action",
-            label: uiText("Show in Finder", "Finderで表示"),
+            label: revealInFileManagerLabel(),
             action: () => requestRevealInFinder(path),
         },
         {

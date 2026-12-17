@@ -42,13 +42,14 @@ const createClock = () => {
   };
 };
 
-const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {} } = {}) => {
+const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null } = {}) => {
   const clock = createClock();
   const pdfCompiles = [], pdfPapers = [], commandChecks = [], errors = [];
   let unavailable = null, pdfError = null, pdfWarning = null;
   const pushes = [], edits = [], focuses = [], polls = new Map(), listeners = new Map();
   let text = "initial", enabled = true, changeSettings, contentChanged, cursorChanged, engineExited;
   let limited = limitedAtStart, starts = 0, compileEngine = "lualatex", editAnswer = null;
+  let startAnswer = failingStart, crashOnPush = false;
   const shown = [], status = { running: true, state: "ready", pageLimited: false };
   const model = { path: initialPath };
   const editor = {
@@ -81,6 +82,7 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
       start: async (engine) => {
         if (engine !== "lualatex") return { ok: true, fallback: true };
         starts += 1;
+        if (startAnswer) return startAnswer;
         return { ok: true, url: "http://preview" };
       },
       stop() {},
@@ -94,6 +96,11 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
       status: async () => status,
       push(payload) {
         pushes.push({ at: clock.now(), payload });
+        if (crashOnPush) {
+          // the engine dies opening the document: the request fails and main reports the exit
+          queueMicrotask(() => engineExited({ error: "tdom engine exited (code=null signal=SIGSEGV)" }));
+          return Promise.reject(new Error("socket hang up"));
+        }
         if (limited) return Promise.resolve({ ok: true, limited: true, pages: 389, ...(limited === "pending" ? { pending: true } : {}) });
         return Promise.resolve({ ok: true, url: "http://preview", srcRev: pushes.length });
       },
@@ -163,10 +170,13 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
     setMissing(value) { unavailable = value; },
     setPdfError(value) { pdfError = value; },
     setPdfWarning(value) { pdfWarning = value; },
+    failStart(answer) { startAnswer = answer; },
+    setCrashOnPush(value) { crashOnPush = value; },
     commandChecks, errors,
     starts: () => starts,
     shown, status,
     health: () => polls.get(2000)(),
+    buildState: (detail) => listeners.get("tex64:build-state")({ detail }),
     buildSuccess: () => listeners.get("tex64:build-state")({ detail: {
       state: "success", workspaceRoot: "/project", targetFile: group.currentFilePath,
     } }),
@@ -444,4 +454,136 @@ test("PDF preview retries a transient launcher failure once without another keys
   await h.health();
   assert.equal(h.pdfCompiles.length, attempts);
   assert.equal(h.pdfPapers.at(-1).data, "PDF 2");
+});
+
+// tex64-internal #132: a start that fails is said in the problems list and
+// tried a few times; then nothing starts again for the same reason until the
+// document, the setting or the environment changes.
+const pollFor = async (h, ms) => {
+  for (let waited = 0; waited < ms; waited += 200) {
+    h.poll();
+    await h.clock.advance(200);
+  }
+};
+
+test("an engine that cannot start is tried three times, says why, then once every five minutes without a word", async () => {
+  const h = await setup({ ready: false, failingStart: { ok: false, error: "tdom engine failed to start — boom" } });
+  await pollFor(h, 4 * 60_000);
+  assert.equal(h.starts(), 3, "three tries, then the stop");
+  assert.match(h.errors.at(-1), /could not start\. tdom engine failed to start — boom/);
+  const said = h.errors.length;
+  await pollFor(h, 6 * 60_000);
+  assert.equal(h.starts(), 4, "one slow retry in the next five minutes");
+  assert.equal(h.errors.length, said, "silent");
+  assert.equal(h.pushes.length, 0);
+  // the cause went away: the next slow retry starts Live, and it is quiet again
+  h.failStart(null);
+  await pollFor(h, 5 * 60_000);
+  assert.equal(h.starts(), 5);
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.errors.at(-1), null);
+});
+
+test("after the stop, installing TeX, a Build of the document or a saved source tries again at once", async () => {
+  const h = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(h, 60_000);
+  assert.equal(h.starts(), 3);
+  h.failStart(null);
+  h.buildState({ state: "success", workspaceRoot: "/project", targetFile: "main.tex" });
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), 4, "a successful Build of the stopped document");
+  assert.equal(h.shown.at(-1), "http://preview");
+
+  const saved = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(saved, 60_000);
+  saved.failStart(null);
+  saved.api.sourceSaved("/project/preamble.sty");
+  await pollFor(saved, 1000);
+  assert.equal(saved.starts(), 4, "a saved source file");
+
+  const installed = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(installed, 60_000);
+  installed.failStart(null);
+  installed.api.environmentInstalled();
+  await pollFor(installed, 1000);
+  assert.equal(installed.starts(), 4, "TeX installed");
+});
+
+test("after giving up, another document or another typesetter asks again", async () => {
+  const h = await setup({ ready: false, failingStart: { ok: false, error: "boom" } });
+  await pollFor(h, 5 * 60_000);
+  const given = h.starts();
+  h.switchFile("/project/other.tex", "\\documentclass{article}\\begin{document}B\\end{document}");
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), given + 1, "another document");
+  await pollFor(h, 5 * 60_000);
+  const again = h.starts();
+  h.setEngine("pdflatex");
+  await pollFor(h, 3000);
+  h.setEngine("lualatex");
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), again + 1, "the setting changed");
+});
+
+test("an engine that dies opening the document is not started again and again", async () => {
+  const h = await setup();
+  const startsBefore = h.starts();
+  h.setCrashOnPush(true);
+  // it ran this document before: the first loss is restarted at once
+  h.engineExit({ error: "tdom engine exited (code=null signal=SIGKILL)" });
+  await pollFor(h, 4 * 60_000);
+  assert.equal(h.starts() - startsBefore, 3, "three starts, then the stop");
+  assert.match(h.errors.at(-1), /could not start/);
+  // then one start every five minutes
+  await pollFor(h, 10 * 60_000);
+  const restarts = h.starts() - startsBefore;
+  assert.ok(restarts <= 5, `restarted ${restarts} times in fourteen minutes`);
+  // a later document is offered to the engine again
+  h.setCrashOnPush(false);
+  h.switchFile("/project/other.tex", "\\documentclass{article}\\begin{document}B\\end{document}");
+  await pollFor(h, 1000);
+  assert.equal(h.starts(), startsBefore + restarts + 1);
+  assert.equal(h.pushes.at(-1).payload.rootFile, "/project/other.tex");
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.errors.at(-1), null);
+});
+
+test("an engine that ran the document and is lost once is started again at once", async () => {
+  const h = await setup();
+  const startsBefore = h.starts();
+  for (let loss = 0; loss < 4; loss += 1) {
+    h.engineExit();
+    await h.clock.advance(16);
+    assert.equal(h.starts(), startsBefore + loss + 1);
+    assert.equal(h.shown.at(-1), "http://preview");
+  }
+});
+
+// tex64-internal #145: a chapter built on its own by mistake fails; the
+// document that reads it stays the one Live typesets, with its paper.
+test("a failed Build of a chapter on its own changes neither Live's document nor its paper", async () => {
+  const h = await setup({ initialPath: "/project/chapters/ch1.tex", documentResolution: {
+    getRootFile: () => null,
+    getDocumentFor: (path) => (path === "/project/chapters/ch1.tex" ? "/project/main.tex" : path),
+    getLastBuildTarget: () => "/project/main.tex",
+  } });
+  assert.equal(h.shown.at(-1), "http://preview");
+  const startsBefore = h.starts();
+  const build = (state) => h.buildState({ state, workspaceRoot: "/project", targetFile: "chapters/ch1.tex", pdfPath: "chapters/ch1.pdf" });
+  build("building");
+  build("failed");
+  h.type("Chapter textx", [12, 0, "x"]);
+  h.poll();
+  await h.clock.advance(50);
+  h.switchFile("/project/main.tex", "\\documentclass{article}\\begin{document}\\input{chapters/ch1}\\end{document}");
+  h.poll();
+  await h.clock.advance(50);
+  h.type("\\documentclass{article}\\begin{document}\\input{chapters/ch1} more\\end{document}", [56, 0, " more"]);
+  await h.clock.advance(50);
+  for (const push of h.pushes) assert.equal(push.payload.rootFile, "/project/main.tex");
+  // both keystrokes went to the engine as edits of the same document
+  assert.deepEqual(h.edits.map((edit) => sentChanges(edit)[0].path), ["/project/chapters/ch1.tex", "/project/main.tex"]);
+  assert.equal(h.starts(), startsBefore, "the engine was not restarted");
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.pdfCompiles.length, 0);
 });

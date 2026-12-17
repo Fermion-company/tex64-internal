@@ -135,6 +135,8 @@ type BridgeHandlersDeps = {
     }) => void;
     setBuildState: (state: BuildState, message?: string) => void;
     setBuildTarget?: (path: string) => void;
+    /** A Build of this document failed (its issues follow). */
+    noteFailedBuild?: (path: string | null) => void;
     chooseBuildTarget?: (payload: { requested: string | null; candidates: string[] }) => void;
     handleFormatResult: (payload: {
       path: string;
@@ -309,6 +311,9 @@ type BridgeHandlersDeps = {
       fetchedAt?: number;
     }) => void;
   };
+  // Opening a file found recovery files of an interrupted save that had to
+  // be kept for it (kept-copy-notice.ts).
+  onKeptCopies?: (path: string, copies: unknown) => void;
   editorSession: {
     handleExternalFileChange: (payload: { path: string; content: string | null; fileDeleted?: boolean }) => void;
     handleOpenFileResult: (payload: {
@@ -380,7 +385,10 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
     window.dispatchEvent(new CustomEvent("tex64:build-state", { detail }));
     if (detail.sourceChanged) buildSourceWarning =
       "Sources changed during the build. The saved PDF is from an earlier version; build again to update it.";
+    // Only a Build that succeeded becomes the document last built (Live, Jump
+    // and Build from a non-TeX tab follow it); a failed one never does.
     if (payload.state === "success" && payload.targetFile && !payload.requestId) deps.build.setBuildTarget?.(payload.targetFile);
+    if (payload.state === "failed" && !payload.requestId) deps.build.noteFailedBuild?.(payload.targetFile ?? null);
     deps.build.setBuildState(payload.state, payload.message);
   };
 
@@ -416,6 +424,8 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
 
   bridgeWindow.tex64OpenFileResult = (payload) => {
     deps.editorSession.handleOpenFileResult(payload);
+    // after the tab is in place: the notice is for the file on screen
+    if (typeof payload?.path === "string" && !payload.error) deps.onKeptCopies?.(payload.path, payload.keptCopies);
   };
 
   bridgeWindow.tex64SaveResult = (payload) => {
@@ -547,6 +557,7 @@ export const initBridgeHandlers = (deps: BridgeHandlersDeps) => {
           path: string;
           content?: string;
           error?: string;
+          keptCopies?: string[];
         });
         break;
       case "file:externalChange": {

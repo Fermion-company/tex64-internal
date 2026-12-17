@@ -1,3 +1,4 @@
+import { openingPatch } from "./pdf-opening-patch.js";
 import { fallbackPaperEditor } from "./pdf-fallback-editor.js";
 import * as pdfjs from "./pdfjs/pdf.min.mjs";
 import {
@@ -24,6 +25,7 @@ import {
   liveHandoffSyncFor,
   livePaperPresentableFor,
   liveReaderPlace,
+  liveSyncOnLandingPage,
   resolveLiveViewportTarget,
   stepLiveViewportHandoff,
 } from "./app/pdf-live-handoff.js";
@@ -567,6 +569,10 @@ const initPdfViewer = () => {
     if (state.pageCount > 0) lastPageCount = state.pageCount;
   };
 
+  // This viewer's own range, Live or not (tex64-internal #133 audit: a range
+  // narrowed to the Live frame's made 300% about 227% in a narrow pane). The
+  // handoff between the two papers keeps the paper's width (staticPaperWidths,
+  // coverScaleFor) and clamps only there.
   const clampScale = (value) => clampZoomScale(value, MIN_SCALE, MAX_SCALE);
 
   const getZoomOrigin = (clientX, clientY) => {
@@ -2061,7 +2067,8 @@ const initPdfViewer = () => {
         // (Live shows a width the reader chose: it keeps it; at its fit it follows the pane)
         const livePx = Number(liveViewportCenter?.paperPx);
         const zoomed = isLive() && Math.abs(liveToolbar.zoom - 1) > 0.005 && livePx > 0;
-        postLive("paper-width", { fitPx: widths.fitPx, ...(zoomed ? { paperPx: livePx } : isLive() ? {} : widths) });
+        const { paperPx: staticPx, ...fitAndRange } = widths;
+        postLive("paper-width", { ...fitAndRange, ...(zoomed ? { paperPx: livePx } : isLive() || !(staticPx > 0) ? {} : { paperPx: staticPx }) });
       }));
     }).observe(scrollEl);
   }
@@ -2520,10 +2527,17 @@ const initPdfViewer = () => {
     if (!state.doc || !scrollEl) return null;
     const fitPx = scrollEl.clientWidth - (pdfViewer.removePageBorders ? 0 : 40);
     if (!(fitPx > 0)) return null;
-    if (state.scaleMode === "fit-width") return { fitPx, paperPx: fitPx };
     const view = pdfViewer.getPageView(Math.max(1, Number(pdfViewer.currentPageNumber) || 1) - 1);
     const paperPx = Number(view?.viewport?.width);
-    return paperPx > 0 ? { fitPx, paperPx } : { fitPx };
+    // The widths this viewer can draw (MIN_SCALE … MAX_SCALE of the page at
+    // 100 %): the frame keeps its own pinch and Cmd+wheel zoom inside them,
+    // so a paper zoomed on Live is never wider or narrower than the PDF can
+    // be when the surfaces switch.
+    const scale = Number(pdfViewer.currentScale);
+    const unitPx = paperPx > 0 && scale > 0 ? paperPx / scale : 0;
+    const range = unitPx > 0 ? { minPaperPx: unitPx * MIN_SCALE, maxPaperPx: unitPx * MAX_SCALE } : {};
+    if (state.scaleMode === "fit-width") return { fitPx, paperPx: fitPx, ...range };
+    return paperPx > 0 ? { fitPx, paperPx, ...range } : { fitPx };
   };
   // The static cover uses the old page point. The rebuilding frame can
   // recover the reader's text in the new pagination.
@@ -2558,6 +2572,22 @@ const initPdfViewer = () => {
   let liveActivation = null;
   const isLive = () => document.body.classList.contains("is-live");
   const isLivePending = () => document.body.classList.contains("is-live-pending");
+  // The PDF on screen, by the hash of its bytes: read once per document,
+  // and only when the engine sends rows made for one paper.
+  const paperHashes = new WeakMap();
+  const shownPaper = () => {
+    const doc = state.doc;
+    if (!doc) return null;
+    if (paperHashes.has(doc)) return paperHashes.get(doc);
+    paperHashes.set(doc, undefined);
+    Promise.resolve().then(() => doc.getData()).then(data => crypto.subtle.digest("SHA-256", data)).then(bytes => {
+      paperHashes.set(doc, Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
+    }, () => { paperHashes.set(doc, null); }).finally(() => opening.refresh());
+    return undefined;
+  };
+  let liveMarkAgain = null;
+  const opening = openingPatch(pdfViewer, eventBus, () => liveActivation, isLivePending, shownPaper,
+    () => liveMarkAgain?.());
   const isLiveHeld = () => document.body.classList.contains("is-live-held");
   const hasLiveSession = () => isLive() || isLivePending() || isLiveHeld();
   const liveViewportSync = (viewport) => {
@@ -2654,21 +2684,29 @@ const initPdfViewer = () => {
     // An explicit jump replaces any pending viewport handoff.
     liveViewportHandoff = null;
     if (!isLive()) {
-      // Live is still staging (a large document's first typeset can take
-      // minutes): the static PDF is the paper on screen, so move it now. Its
-      // scroll reaches the frame through the staging viewport mirror, as the
-      // reader's own scrolling does; nothing is replayed later over it.
+      // A quick opening frame can reveal its old page before the static
+      // scroll event reaches the mirror. Hold it at this Jump immediately.
+      cancelLiveReveal();
       pendingLiveSync = null;
+      liveViewportHandoff = viewportHandoff({ page: payload.page, x: 0, y: payload.y,
+        blockY: payload.y, blockHeight: 0, marker: false });
       applySync(payload);
       return true;
     }
     pendingLiveSync = null;
     renderLiveToolbar();
-    postLive("goto-sync", payload);
+    postLive("goto-sync", liveSyncOnLandingPage(payload));
     return true;
   };
   let liveStatusMark = null;
+  let liveMarkData = null;
+  // The static paper stands in for a Live one that has not been shown yet
+  // (a document being opened): the mark says "updating", and "behind" only
+  // for a text typed that the stand-in does not show (pdf-opening-patch.js).
+  const liveStandIn = () => isLivePending() && liveActivation && liveActivation.documentEpoch == null &&
+    liveFrame?.dataset.livePhase === "activation-pending" ? { waitingSince: opening.waitingSince() } : null;
   const renderLiveMark = (data) => {
+    liveMarkData = data;
     // The frame posts periodic snapshots even while idle; no UI timer or
     // animation is needed for the overload threshold.
     liveStatusMark = stepPdfLiveStatusMark(data?.status, {
@@ -2676,6 +2714,7 @@ const initPdfViewer = () => {
       now: performance.now(),
       presentationPending: isLivePending() || data?.presentationPending,
       appliedSrcRev: data?.srcRev,
+      standIn: liveStandIn(),
     });
     if (!liveMarkEl) return;
     const color = liveStatusMark.color;
@@ -2684,6 +2723,7 @@ const initPdfViewer = () => {
     liveMarkEl.setAttribute("aria-label", label);
     liveMarkEl.title = label;
   };
+  liveMarkAgain = () => renderLiveMark(liveMarkData);
   const reportLiveRuntimeError = (error) => {
     bridge?.postMessage?.({ type: "live-runtime-error", payload: error ?? null,
       generation: liveActivation?.generation, url: liveActivation?.url });
@@ -2744,6 +2784,7 @@ const initPdfViewer = () => {
     // frame that is about to be navigated to about:blank.
     liveActivationSequence += 1;
     cancelLiveReveal();
+    opening.clear();
     liveActivation = null;
     resetLiveMark();
     liveSurfaceOwned = false;
@@ -3060,6 +3101,7 @@ const initPdfViewer = () => {
         }
         // Both mutations happen in one task. The already-painted iframe
         // replaces the opaque pdf.js cover on this compositor commit.
+        opening.clear();
         document.body.classList.remove("is-live-pending");
         document.body.classList.add("is-live");
         discardRetainedPaper();
@@ -3247,6 +3289,7 @@ const initPdfViewer = () => {
     deferredStaticFlushToken += 1;
     const id = `${Date.now().toString(36)}-${(++liveActivationSequence).toString(36)}`;
     cancelLiveReveal();
+    opening.clear();
     liveActivation = {
       id,
       url,
@@ -3338,6 +3381,7 @@ const initPdfViewer = () => {
     const data = event.data;
     if (!data || data.source !== "tdom-embed" || !hasLiveSession()) return;
     if (!liveActivation || data.activationId !== liveActivation.id) return;
+    if (data.action === "opening-patch") return opening.receive(data.surface);
     if (data.action === "reset-pending") {
       if (isLiveHeld()) {
         const documentEpoch = Number(data.documentEpoch);

@@ -209,6 +209,7 @@ export type EditorSessionApi = {
   closeTab: (group: EditorGroupState, path: string) => void;
   cancelPendingFirstPreview: () => void;
   openFirstPreview: (path: string, saved: boolean) => void;
+  openKeptPreview: (path: string, data: string | null) => boolean;
   scheduleAfterComposition: (group: EditorGroupState, action: () => void, cancel?: () => void) => void;
   handleCompositionEnd: (group: EditorGroupState, options?: { cancelled?: boolean }) => void;
   updateDirtyState: (path: string, content: string, savedContent?: string) => void;

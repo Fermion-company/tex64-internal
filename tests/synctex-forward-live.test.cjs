@@ -661,3 +661,28 @@ test("vertical writing from Live: each column, and the direction, reach the view
   assert.deepEqual(h.synced[0].blocks, [{ x: 300, y: 80, width: 10, height: 360 }, { x: 283, y: 80, width: 10, height: 220 }]);
   assert.equal(h.result()[0].direction, "tate");
 });
+
+test("re-check from the PDF window: the Jump's line in the text the editor had at the Jump (#133)", async (t) => {
+  const files = project(t);
+  const tracker = await previousBuild(files);
+  const baseline = harness(files, { document: built(files), buildSources: tracker });
+  await baseline.jump({ line: 5, livePaper: false });
+  // a Jump made while a Build ran, in a text with three unsaved lines above it
+  const atJump = ["New one.", "New two.", "New three.", ...prose].join("\n");
+  const h = harness(files, { document: built(files), buildSources: tracker, windowPath: files.pdf });
+  tracker.observe("building", { pdfPath: "main.pdf" }, files.dir);
+  await h.jump({ line: 8, text: atJump, pdfViewerMode: "window", requestId: "w1" });
+  tracker.observe("failed", { pdfPath: "main.pdf" }, files.dir);
+  // the window asks without the text (it has no editor)
+  await recheck(h, files, { line: 8, pdfPath: files.pdf, pdfViewerMode: "window", requestId: undefined });
+  const placed = h.synced.filter((sync) => sync.recheckToken === 41);
+  assert.equal(placed.length, 1);
+  assert.deepEqual([placed[0].page, placed[0].y], [baseline.result()[0].page, baseline.result()[0].y]);
+  assert.equal(placed[0].approximate, undefined);
+  // a Jump made with no Build running leaves nothing for a later re-check
+  const idle = harness(files, { document: built(files), buildSources: tracker, windowPath: files.pdf });
+  await idle.jump({ line: 8, text: atJump, pdfViewerMode: "window", requestId: "w2" });
+  await recheck(idle, files, { line: 8, pdfPath: files.pdf, pdfViewerMode: "window", requestId: undefined });
+  const unmapped = idle.synced.filter((sync) => sync.recheckToken === 41);
+  assert.notEqual(unmapped[0]?.y, baseline.result()[0].y);
+});

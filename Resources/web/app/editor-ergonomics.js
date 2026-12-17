@@ -235,8 +235,12 @@ export const planEnterAtCursors = (lines, cursors, autoClose) => {
         }
         else {
             const column = env ? line.length + 1 : cursor.column;
-            plan.edits.push({ lineNumber: cursor.lineNumber, startColumn: column, endColumn: column, text: `\n${indent}` });
-            plan.cursors.push({ lineNumber: cursor.lineNumber + addedLines + 1, column: indent.length + 1 });
+            // As monaco breaks a line for one caret: the new line takes the
+            // indentation before the caret; what follows it keeps its own. A caret
+            // inside the indentation got the whole of it twice (tex64-internal #134).
+            const kept = indent.slice(0, column - 1);
+            plan.edits.push({ lineNumber: cursor.lineNumber, startColumn: column, endColumn: column, text: `\n${kept}` });
+            plan.cursors.push({ lineNumber: cursor.lineNumber + addedLines + 1, column: kept.length + 1 });
             addedLines += 1;
         }
     }

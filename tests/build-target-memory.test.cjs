@@ -59,7 +59,7 @@ const openPage = async (t) => {
   await page.evaluate((sources) => {
     const noop = () => {};
     const stubs = {
-      i18n: { uiText: (en) => en, getUiLocale: () => "en" },
+      i18n: { uiText: (en) => en, getUiLocale: () => "en", setLocalizedAttribute: (el, name, value) => el.setAttribute(name, value) },
       "collab/session": { collabSession: { getState: () => ({ active: false }), onChange: () => noop } },
       "build-log-view": { countMarkedLines: () => 0, renderBuildLog: () => null, segmentBuildLog: () => [] },
       "editor-notice": { hideEditorNotice: noop, showEditorNotice: noop },

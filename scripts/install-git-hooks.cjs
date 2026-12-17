@@ -77,7 +77,7 @@ function main() {
 
   console.log(`Installed ${hookPath}`);
   console.log(`  node: ${process.execPath}`);
-  console.log("  every commit now repackages the app and refreshes /Applications/TeX64.app");
+  console.log("  every commit in this working tree now repackages the app and refreshes /Applications/TeX64.app");
   console.log("  log:  ~/Library/Logs/tex64-local-deploy.log");
 }
 

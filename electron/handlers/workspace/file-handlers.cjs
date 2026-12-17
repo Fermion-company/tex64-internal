@@ -10,6 +10,10 @@ const { readFileUpTo } = require("../../services/bounded-file-read.cjs");
 const path = require("path");
 const { canonicalPath, fileIdentity, relativeIdentity } = require("../../services/file-identity.cjs");
 
+// How long "Show in Finder" for a recovery file waits for another process's
+// save of the same file (handleRevealKeptCopy).
+const REVEAL_KEPT_COPY_WAIT_MS = 15_000;
+
 const createWorkspaceFileHandlers = (ctx) => {
   const {
     fs,
@@ -147,8 +151,12 @@ const createWorkspaceFileHandlers = (ctx) => {
     const identity = requestIdentity();
     await updateWorkspaceIfNeeded(rootPath);
     if (!workspaceRequestIsCurrent(rootPath, identity)) return;
+    // Recovery files an interrupted save left that could not be settled
+    // (the editor says the last save did not finish).
+    const keptCopies = [];
     const sendOpenResult = (payload) => {
       if (!workspaceRequestIsCurrent(rootPath, identity) || !isCurrent()) return false;
+      if (keptCopies.length && !payload.error) payload.keptCopies = [...new Set(keptCopies)];
       // Keep the requested spelling for matching the pending IPC request.
       // Text buffers and the queues that protect them use the underlying file.
       if (payload.kind === "text" && typeof workspace.resolvePath === "function") {
@@ -159,7 +167,7 @@ const createWorkspaceFileHandlers = (ctx) => {
     };
     try {
       if (isPdfFilePath(relativePath)) {
-        const data = await workspace.readBinaryFile(relativePath);
+        const data = await workspace.readBinaryFile(relativePath, { keptCopies });
         sendOpenResult({
           path: relativePath,
           kind: "pdf",
@@ -170,7 +178,7 @@ const createWorkspaceFileHandlers = (ctx) => {
         return;
       }
       if (isImageFilePath(relativePath)) {
-        const data = await workspace.readBinaryFile(relativePath);
+        const data = await workspace.readBinaryFile(relativePath, { keptCopies });
         const ext = getFileExtension(relativePath);
         sendOpenResult({
           path: relativePath,
@@ -188,7 +196,7 @@ const createWorkspaceFileHandlers = (ctx) => {
         return;
       }
       if (isExtendedTextFilePath(relativePath) && !isTextFilePath(relativePath)) {
-        await workspace.recoverFile?.(relativePath);
+        await workspace.recoverFile?.(relativePath, { keptCopies });
         const data = await readFileUpTo(workspace.resolvePath(relativePath), MAX_EXTENDED_TEXT_FILE_BYTES);
         if (data === null) {
           sendOpenResult({
@@ -209,7 +217,7 @@ const createWorkspaceFileHandlers = (ctx) => {
         });
         return;
       }
-      const content = await workspace.readFile(relativePath, { requireUtf8: true });
+      const content = await workspace.readFile(relativePath, { requireUtf8: true, keptCopies });
       sendOpenResult({ path: relativePath, content, kind: "text" });
     } catch (error) {
       sendOpenResult({ path: relativePath, error: error.message });
@@ -711,7 +719,13 @@ const createWorkspaceFileHandlers = (ctx) => {
       if (workspace.isIndexTarget(relativePath)) {
         requestIndex(rootPath);
       }
-    } catch (error) {
+    } catch (caught) {
+      // The file changed while the write was being staged (its times or
+      // attributes alone, a sync client): the editor's buffer is kept and its
+      // next save checks the text on disk again (project-file-writes.cjs).
+      const error = caught?.code === "FILE_WRITE_BUSY" && caught.changedOnDisk === true
+        ? Object.assign(new Error("The file changed on disk before this save completed. Your editor buffer was kept."), { code: "FILE_SAVE_CONFLICT" })
+        : caught;
       sendToRenderer("saveResult", {
         path: relativePath,
         ok: false,
@@ -1026,6 +1040,44 @@ const createWorkspaceFileHandlers = (ctx) => {
     }
   };
 
+  // "The last save did not finish" > Show in Finder: the text that save was
+  // writing as a file of its own beside the original, or the recovery file
+  // when that cannot be cut out exactly (project-file-writes.cjs
+  // extractKeptCopy). Writing the text out removes the recovery file, so the
+  // file is not told of again; a later press for the same one (another
+  // window) shows the file written. Once a recovery file has settled some
+  // other way, the original. The message names only the open file and a
+  // recovery file name; what is shown is a path the host found itself.
+  // Another TeX64 process saving the file at that moment keeps its lock: the
+  // press waits for that save to end.
+  const handleRevealKeptCopy = async (relativePath, copyName) => {
+    const rootPath = ensureWorkspace();
+    if (!rootPath || typeof relativePath !== "string" || typeof copyName !== "string") return;
+    const identity = requestIdentity();
+    try {
+      const waitUntil = performance.now() + REVEAL_KEPT_COPY_WAIT_MS;
+      let shown;
+      for (;;) {
+        try {
+          shown = await workspace.extractKeptCopy(relativePath, copyName) ??
+            await fs.promises.stat(workspace.resolvePath(relativePath)).then(() => workspace.resolvePath(relativePath), () => null);
+          break;
+        } catch (error) {
+          if (error?.code !== "FILE_WRITE_BUSY" || performance.now() >= waitUntil || !workspaceRequestIsCurrent(rootPath, identity)) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      if (!shown || !workspaceRequestIsCurrent(rootPath, identity)) return;
+      if (process.env.TEX64_E2E === "1") {
+        sendToRenderer("e2e:externalAction", { kind: "revealInFinder", path: shown });
+        return;
+      }
+      ctx.shell?.showItemInFolder?.(shown);
+    } catch (error) {
+      console.warn("[project write] Could not show what an interrupted save was writing:", error?.message ?? error);
+    }
+  };
+
   const handleOpenInTerminal = (relativePath) => {
     const rootPath = ensureWorkspace();
     if (!rootPath) {
@@ -1218,6 +1270,7 @@ const createWorkspaceFileHandlers = (ctx) => {
     handleCreateFile,
     handleCreateFolder,
     handleRevealInFinder,
+    handleRevealKeptCopy,
     handleOpenInTerminal,
     handleRenameItem,
     handleDeleteItem,

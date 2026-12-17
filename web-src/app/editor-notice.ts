@@ -9,8 +9,18 @@ export type EditorNoticeOptions = {
   // Who posted it: hideEditorNotice(owner) leaves other owners' notes alone.
   owner?: string;
   action?: { label: string; run: () => void };
+  // A small ▸ at the end that opens the help on this (in the browser); its
+  // label is the button's accessible name and tooltip. The notice stays, and
+  // its time starts again, so the action can be taken after reading the help.
+  help?: { label: string; run: () => void };
   durationMs?: number;
 };
+
+// The ▾ of explain.ts, turned to point at where it leads.
+const HELP_CHEVRON = '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// A dismiss for one notice; `shown` is false when it was not put up at all.
+export type EditorNoticeDismiss = (() => void) & { shown: boolean };
 
 let current: {
   element: HTMLElement;
@@ -40,15 +50,23 @@ export const showEditorNotice = (
   anchor: HTMLElement | null,
   message: string,
   options: EditorNoticeOptions = {},
-): (() => void) => {
+): EditorNoticeDismiss => {
   const tone = options.tone ?? "info";
   // One note at a time: a passing remark does not push aside another
   // control's error (a failed save still waiting to be read).
   if (current && tone === "info" && current.tone === "error" && current.owner !== (options.owner ?? null)) {
-    return () => {};
+    return Object.assign(() => {}, { shown: false });
   }
   hideEditorNotice();
+  const durationMs = options.durationMs ?? (tone === "error" || options.action ? 7000 : 4000);
   const element = document.createElement("div");
+  const entry = { element, timer: null as number | null, owner: options.owner ?? null, tone };
+  const startTimer = () => {
+    if (entry.timer !== null) window.clearTimeout(entry.timer);
+    entry.timer = window.setTimeout(() => {
+      if (current === entry) hideEditorNotice();
+    }, durationMs);
+  };
   element.className = `editor-notice is-${tone}`;
   element.setAttribute("role", tone === "error" ? "alert" : "status");
   const text = document.createElement("span");
@@ -68,6 +86,21 @@ export const showEditorNotice = (
     });
     element.appendChild(button);
   }
+  if (options.help) {
+    const { label, run } = options.help;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "editor-notice-help";
+    button.innerHTML = HELP_CHEVRON;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (current === entry) startTimer();
+      run();
+    });
+    element.appendChild(button);
+  }
   element.addEventListener("click", () => hideEditorNotice());
   document.body.appendChild(element);
   // Right-align under the anchor; the toolbar sits at the window's top right.
@@ -81,13 +114,9 @@ export const showEditorNotice = (
     element.style.right = "16px";
     element.style.top = "52px";
   }
-  const durationMs = options.durationMs ?? (tone === "error" || options.action ? 7000 : 4000);
-  const entry = { element, timer: null as number | null, owner: options.owner ?? null, tone };
-  entry.timer = window.setTimeout(() => {
-    if (current === entry) hideEditorNotice();
-  }, durationMs);
+  startTimer();
   current = entry;
-  return () => {
+  return Object.assign(() => {
     if (current === entry) hideEditorNotice();
-  };
+  }, { shown: true });
 };

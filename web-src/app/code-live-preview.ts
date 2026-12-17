@@ -112,6 +112,7 @@ export const initCodeLivePreview = ({
   onRuntimeError,
   hasSavedPaper,
   showFirstPaper,
+  showKeptPaper,
   closeFirstPaper,
 }: {
   getCompileEngine?: () => string;
@@ -133,6 +134,8 @@ export const initCodeLivePreview = ({
   onRuntimeError: (message: string | null) => void;
   hasSavedPaper?: (target: LivePreviewTarget) => boolean;
   showFirstPaper: (target: LivePreviewTarget) => "window" | void;
+  // With no data: whether the kept paper could be shown at all.
+  showKeptPaper?: (target: LivePreviewTarget, data: string | null) => boolean;
   closeFirstPaper: (switchingDocument: boolean) => void;
 }) => {
   // The document the live paper follows, decided like a Build: a file that is
@@ -257,7 +260,24 @@ export const initCodeLivePreview = ({
   let fallbackBuildInProgress = false;
   let runningPdf: { id: string; version: number; superseded: boolean } | null = null;
   let retryStartAfter = 0;
+  // Starts that did not give this document a paper: a start main refused or
+  // that failed, and an engine that ended before it took the document. After
+  // the third in a row the starts slow to one every five minutes, silently
+  // (the reason stays in the problems list), so a cause that goes away is
+  // still found; the document, the typesetter, the setting, the TeX
+  // installation, a successful Build of the document or a saved source file
+  // try at once again. An engine that cannot run here is not started again
+  // and again in the background.
   let startFailures = 0;
+  let startGaveUpFor: string | null = null;
+  let engineHeldDocument = false;
+  const START_ATTEMPTS = 3;
+  const START_RETRY_AFTER_STOP_MS = 5 * 60_000;
+  const forgetStartFailures = () => {
+    startFailures = 0;
+    if (startGaveUpFor !== null) retryStartAfter = 0;
+    startGaveUpFor = null;
+  };
   let pushRetryAfter = 0;
   let pushFailures = 0;
   let engineUrl: string | null = null;
@@ -309,6 +329,7 @@ export const initCodeLivePreview = ({
   let firstPaperSession: string | null = null;
   let firstPaperInWindow = false;
   const retireFirstPaper = (switchingDocument: boolean) => {
+    keptPendingFor = null;
     closeFirstPaper(switchingDocument);
     if (firstPaperInWindow) void bridge?.setUnbuiltWindow?.(null).catch(() => {});
     firstPaperSession = null;
@@ -319,6 +340,28 @@ export const initCodeLivePreview = ({
     firstPaperSession = key;
     firstPaperInWindow = showFirstPaper(target) === "window";
     if (firstPaperInWindow) void bridge?.setUnbuiltWindow?.(target).catch(() => {});
+  };
+  // The paper the engine kept of this document when it was last open (what
+  // Live last showed) stands in until this session's is ready: asked for
+  // first, and without one the saved PDF is shown as before. (Main answers
+  // from one small file when there is none.)
+  let keptPendingFor: string | null = null;
+  // The document whose open has been announced and not yet answered: Live
+  // holds the viewer for it, with no paper of its own yet.
+  let openingFor: string | null = null;
+  const offerKeptPaper = (key: string, target: LivePreviewTarget, saved: boolean) => {
+    const root = target.workspaceRoot;
+    if (!root || !bridge?.keptPaper || !showKeptPaper?.(target, null)) return false;
+    keptPendingFor = key;
+    void bridge.keptPaper({ workspaceRoot: root, pdfPath: target.pdfPath }).catch(() => null).then(kept => {
+      // (the document was left, or its Live came first: nothing to stand in for)
+      if (keptPendingFor !== key) return;
+      keptPendingFor = null;
+      if (!active || firstPaperSession === key || currentSession()?.sessionKey !== key) return;
+      if (kept?.data && (liveSessionKey !== key || openingFor === key) && showKeptPaper(target, kept.data)) firstPaperSession = key;
+      else if (saved) offerFirstPaper(key, target);
+    });
+    return true;
   };
 
   const cursorOffset = (editor: LiveEditor | null = currentProjectSource()?.editor ?? null) => {
@@ -692,7 +735,33 @@ export const initCodeLivePreview = ({
     let result: Awaited<ReturnType<NonNullable<typeof bridge.push>>> | null = null;
     let failure: string | null = null;
     try {
-      result = await bridge.push({ ...snapshot.payload, sync: pushSync });
+      const off = bridge.onOpeningPaper?.(paper => {
+        if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
+            pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView) return;
+        if (paper.withdrawn) {
+          if (engineUrl === paper.url && liveSessionKey === snapshot.sessionKey) {
+            engineUrl = null;
+            distributeLive(null, ++liveGeneration);
+          }
+          return;
+        }
+        if (engineUrl !== paper.url || liveSessionKey !== snapshot.sessionKey) liveGeneration += 1;
+        engineUrl = paper.url;
+        liveSessionKey = snapshot.sessionKey;
+        liveTarget = snapshot.target;
+        openingFor = snapshot.sessionKey;
+        distributeLive(engineUrl, liveGeneration);
+      });
+      try {
+        const pushing = bridge.push({ ...snapshot.payload, sync: pushSync });
+        // A document being opened: where the caret stands in it goes along,
+        // and the engine makes the paragraph there ready to be typed in.
+        if (snapshot.sessionKey !== liveSessionKey) debouncedFocus();
+        result = await pushing;
+      } finally {
+        off?.();
+        if (openingFor === snapshot.sessionKey) openingFor = null;
+      }
       if (!result?.ok) failure = result?.error || "live preview push failed";
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
@@ -712,6 +781,8 @@ export const initCodeLivePreview = ({
     if (!current || !result) return;
     pushFailures = 0;
     pushRetryAfter = 0;
+    engineHeldDocument = true;
+    startFailures = 0;
     if (result.limited) {
       enterPageLimit(snapshot.sessionKey, result.pending === true);
       // Main is still reading what the chapter starts from: ask again.
@@ -844,8 +915,10 @@ export const initCodeLivePreview = ({
     // from the one it typeset; that push carries the release.
     const changedSinceBuild = Boolean(builtSnapshot) && (sourceRefreshPending ||
       session.sessionKey !== builtSnapshot?.sessionKey || sourceEditVersion !== builtSnapshot?.editVersion);
-    if (session.target && firstPaperSession !== session.sessionKey && hasSavedPaper?.(session.target)) {
-      offerFirstPaper(session.sessionKey, session.target);
+    if (session.target && firstPaperSession !== session.sessionKey && keptPendingFor !== session.sessionKey) {
+      const saved = Boolean(hasSavedPaper?.(session.target));
+      const asked = sessionChanged && !usingPdf() && offerKeptPaper(session.sessionKey, session.target, saved);
+      if (saved && !asked) offerFirstPaper(session.sessionKey, session.target);
     }
     queuedSessionKey = session.sessionKey;
     // For long books, main selects the chapter by the active path.
@@ -886,16 +959,30 @@ export const initCodeLivePreview = ({
     debouncedFocus();
   };
 
+  const startDidNotHold = (message: string) => {
+    startFailures += 1;
+    if (startFailures >= START_ATTEMPTS) {
+      retryStartAfter = Date.now() + START_RETRY_AFTER_STOP_MS;
+      // (the slow retries say nothing new: the reason is on the list already)
+      if (startGaveUpFor !== null) return;
+      startGaveUpFor = currentSession()?.sessionKey ?? queuedSessionKey ?? liveSessionKey ?? "";
+    } else {
+      retryStartAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** (startFailures - 1));
+    }
+    showLiveError(message);
+  };
+  // A Build of the document, or a saved source file: try again now.
+  const retryStoppedStart = () => {
+    if (startGaveUpFor === null) return;
+    forgetStartFailures();
+    if (active && !engineStarted && !starting) void start();
+  };
+
   const start = async () => {
     if (!bridge?.start || starting || Date.now() < retryStartAfter || !currentSession()) return;
     const startLifecycleVersion = lifecycleVersion;
     const request = {};
     starting = request;
-    const failed = (message: string) => {
-      startFailures += 1;
-      retryStartAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** (startFailures - 1));
-      showLiveError(message);
-    };
     try {
       const result = await bridge.start(compileEngine);
       if (!active || startLifecycleVersion !== lifecycleVersion) return;
@@ -906,13 +993,16 @@ export const initCodeLivePreview = ({
         return;
       }
       if (!result?.ok || (!result.url && !result.fallback)) {
-        failed(result?.error || "");
+        startDidNotHold(result?.error || "");
         return;
       }
       fallback = result.fallback === true;
       engineStarted = true;
       engineKept = true;
-      startFailures = 0;
+      // An engine counts once it has taken the document (sendPush); the
+      // whole-document compile needs none.
+      engineHeldDocument = false;
+      if (fallback) forgetStartFailures();
       missingCommand = null;
       onRuntimeError(null);
       bindActiveEditor();
@@ -922,7 +1012,7 @@ export const initCodeLivePreview = ({
       pushCurrent();
     } catch (error) {
       if (active && startLifecycleVersion === lifecycleVersion) {
-        failed(error instanceof Error ? error.message : String(error));
+        startDidNotHold(error instanceof Error ? error.message : String(error));
       }
     } finally {
       if (starting === request) starting = null;
@@ -942,7 +1032,7 @@ export const initCodeLivePreview = ({
     missingCommand = null;
     fallbackBuildInProgress = false;
     retryStartAfter = 0;
-    startFailures = 0;
+    forgetStartFailures();
     pushRetryAfter = 0;
     pushFailures = 0;
     starting = null;
@@ -1012,6 +1102,7 @@ export const initCodeLivePreview = ({
       fallback = false;
       starting = null;
       retryStartAfter = 0;
+      forgetStartFailures();
     }
     const enabled = editorSettings.isEnabled("preview.realtime");
     applyActive(enabled && !historyBlocked && getAppMode() === "code");
@@ -1030,6 +1121,12 @@ export const initCodeLivePreview = ({
         retireObsoleteSession(session.sessionKey);
         limitedSessionKey = null;
       } else if (!usingPdf()) return;
+    }
+    // Starts given up for one document do not hold for another.
+    // (The old document is retired first: that would void a start already sent.)
+    if (startGaveUpFor !== null && session && session.sessionKey !== startGaveUpFor) {
+      retireObsoleteSession(session.sessionKey);
+      forgetStartFailures();
     }
     if (!engineStarted && !starting && !limitedSessionKey) void start();
     bindActiveEditor();
@@ -1055,6 +1152,15 @@ export const initCodeLivePreview = ({
   // the limit. Ask main again with the new paper; the answer either starts
   // Live or keeps the limit, and no engine is started just to ask.
   window.addEventListener("tex64:build-state", (event) => {
+    const succeeded = (event as CustomEvent<{ state: string; workspaceRoot?: string; targetFile?: string }>).detail;
+    if (succeeded?.state === "success" && startGaveUpFor !== null && succeeded.targetFile) {
+      const root = getWorkspaceRoot();
+      const target = succeeded.targetFile.replace(/\\/g, "/");
+      const keys = root ? [`${root}\0${target}`, `${root}\0${root.replace(/\\/g, "/").replace(/\/$/, "")}/${target}`] : [];
+      if (!succeeded.workspaceRoot || succeeded.workspaceRoot === root) {
+        if (keys.includes(startGaveUpFor)) retryStoppedStart();
+      }
+    }
     if (active && usingPdf()) {
       const detail = (event as CustomEvent<{ state: string; workspaceRoot?: string }>).detail;
       if (!detail || (detail.workspaceRoot && detail.workspaceRoot !== getWorkspaceRoot())) return;
@@ -1213,6 +1319,9 @@ export const initCodeLivePreview = ({
     engineUrl = null;
     queuedSessionKey = null;
     resetEdits();
+    // One that ran this document is started again at once; one that ended
+    // before it took the document counts as a start that failed.
+    if (!engineHeldDocument) startDidNotHold(state?.error || "");
     void start();
   });
 
@@ -1254,10 +1363,15 @@ export const initCodeLivePreview = ({
     if (missingCommand) missingCommand.checkAfter = 0;
     if (!engineStarted) {
       retryStartAfter = 0;
-      startFailures = 0;
+      forgetStartFailures();
     }
     void checkHealth();
     refresh();
   };
-  return { isActive: () => active, isLivePaper, refreshMode: refresh, refreshSource, environmentInstalled };
+  // A source file of the open project was saved (a preamble or root edit may
+  // have removed what stopped the engine).
+  const sourceSaved = (path: string) => {
+    if (PROJECT_SOURCE_RE.test(path)) retryStoppedStart();
+  };
+  return { isActive: () => active, isLivePaper, refreshMode: refresh, refreshSource, environmentInstalled, sourceSaved };
 };

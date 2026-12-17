@@ -3,6 +3,7 @@
 const path = require("node:path");
 const { loadRecordedReads } = require("./build/preview-cache.cjs");
 const { resolveReleaseBuildTarget } = require("./build/release-build-target.cjs");
+const { isRecoveredFileName } = require("./recovered-file-names.cjs");
 
 /** error.code when the build target is not unique; error.candidates lists the documents. */
 const BUILD_TARGET_CHOICE = "BUILD_TARGET_CHOICE";
@@ -257,10 +258,11 @@ const resolveBuildTarget = async (workspace, requestedPath, { includingDocuments
     });
     return inventory;
   };
+  // (a copy written out for a person, "main.recovered.tex", only when asked for)
   const standaloneDocuments = async () => {
     const found = [];
     for (const candidate of await buildFiles()) {
-      if (!/\.tex$/i.test(candidate)) continue;
+      if (!/\.tex$/i.test(candidate) || isRecoveredFileName(candidate)) continue;
       const className = documentClassOf(await structure(candidate));
       if (className) found.push({ file: candidate, className });
     }
@@ -533,7 +535,52 @@ const resolveIncludingDocuments = (workspace, requestedPath) =>
 const resolveIncludesOf = (workspace, rootFile, fromFile) =>
   resolveBuildTarget(workspace, rootFile, { includesOf: fromFile });
 
+/**
+ * What a Build target control would offer for the file in front
+ * (tex64-internal #146; no control shows it yet, the owner picks the design):
+ *  - `current`: the document Build would typeset now: the resolver's answer,
+ *    or, where Build would ask, the pick remembered for this file while it is
+ *    still among the documents asked about; else null (`ambiguous`).
+ *  - `candidates`: the documents to choose from, in this order: the one Build
+ *    would typeset, those that read the file (the resolver's choice, then
+ *    every document that includes it), the document last built, the folder's
+ *    main TeX. Each once, and only complete documents: a chapter is never
+ *    offered on its own (built alone it only fails, #145).
+ * `remembered`: the renderer's pick for this file (build-ops-ui chosenTargets).
+ */
+const buildTargetChoices = async (workspace, activePath, { remembered = null, recordedReads = loadRecordedReads } = {}) => {
+  const tex = typeof activePath === "string" && /\.tex$/i.test(activePath);
+  let current = null;
+  let asked = [];
+  try {
+    current = await resolveBuildTarget(workspace, activePath || null, { recordedReads });
+  } catch (error) {
+    if (error?.code !== BUILD_TARGET_CHOICE) throw error;
+    asked = Array.isArray(error.candidates) ? error.candidates : [];
+  }
+  const including = tex ? await resolveIncludingDocuments(workspace, activePath).catch(() => []) : [];
+  const lastBuilt = (workspace.getRecentBuildTargets?.() ?? [])[0] ?? null;
+  const rootInfo = await Promise.resolve().then(() => workspace.rootInfo?.()).catch(() => null);
+  const root = rootInfo?.path ?? null;
+  // A copy written out for a person ("main.recovered.tex") is offered only as
+  // what Build would typeset now (the file open is that copy) or the Main TeX
+  // the person set.
+  const offered = (file) => !isRecoveredFileName(file) || file === current ||
+    (file === root && rootInfo?.source === "manual");
+  const documents = [];
+  for (const file of [current, ...asked, ...including, lastBuilt, root]) {
+    if (typeof file !== "string" || !file || documents.includes(file) || !offered(file)) continue;
+    let content = null;
+    try { content = await workspace.readFile(file); } catch { content = null; }
+    if (content !== null && documentClassOf(texStructure(content))) documents.push(file);
+  }
+  // (as Build does: the pick answers only a question Build would ask)
+  if (current === null && remembered && asked.includes(remembered) && documents.includes(remembered)) current = remembered;
+  if (current !== null && !documents.includes(current)) current = null;
+  return { current, candidates: documents, ambiguous: current === null };
+};
+
 module.exports = {
   BUILD_TARGET_CHOICE, resolveBuildTarget, resolveIncludingDocuments, resolveIncludesOf, stripTexComments, activeTexSource,
-  isStandaloneDocument, parseTexIncludes, includeCandidates, findTexIncludeBase,
+  isStandaloneDocument, parseTexIncludes, includeCandidates, findTexIncludeBase, buildTargetChoices,
 };
