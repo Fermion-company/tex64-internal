@@ -100,7 +100,13 @@ jobs:
         with:
           python-version: "3.11"
 
+      # Homebrew stopped building bottles for Intel macOS (September 2026), so
+      # on macos-15-intel this compiles LLVM, Rust and Python from source and
+      # runs past the job's time limit. Nothing in the build links these
+      # libraries any more (@napi-rs/canvas is prebuilt, Poppler comes from
+      # conda-forge), so the Intel build skips the step.
       - name: Install native build dependencies
+        if: matrix.arch != 'x64'
         shell: bash
         run: |
           set -euo pipefail
