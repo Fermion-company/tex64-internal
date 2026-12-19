@@ -576,6 +576,29 @@ body.is-live #pdf-print,
 body.is-live #pdf-reload,
 body.is-live #pdf-fit-page { display: none; }
 
+body.is-live #pdf-slide-toggle:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+body:not(.is-live) #pdf-slide-toggle,
+#pdf-slide-toggle[hidden],
+body.is-live:has(#pdf-slide-toggle[aria-pressed="true"]) :is(#pdf-zoom-in, #pdf-zoom-out, #pdf-zoom-label, #pdf-fit-width) {
+  display: none;
+}
+#pdf-slide-toggle[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+@media (max-width: 435px) {
+  #pdf-slide-toggle[aria-pressed="false"] span { display: none; }
+}
+@media (max-width: 370px) {
+  body.is-live:has(#pdf-slide-toggle:not([hidden])) #pdf-zoom-label { display: none; }
+}
+
 .pdf-pages {
   margin: 0 auto;
 }

@@ -120,6 +120,7 @@ const UI_STRINGS = {
   zoomIn: { en: "Zoom in", ja: "拡大", zh: "放大", ko: "확대", fr: "Zoom avant", de: "Vergrößern", es: "Acercar" },
   fitWidth: { en: "Fit width", ja: "幅に合わせる", zh: "适应宽度", ko: "폭 맞춤", fr: "Ajuster à la largeur", de: "An Breite anpassen", es: "Ajustar al ancho" },
   widthWord: { en: "Width", ja: "幅", zh: "宽度", ko: "폭", fr: "Largeur", de: "Breite", es: "Ancho" },
+  slides: { en: "Slides", ja: "スライド", zh: "幻灯片", ko: "슬라이드", fr: "Diapos", de: "Folien", es: "Diapositivas" },
   fitPage: { en: "Fit page", ja: "ページに合わせる", zh: "适应页面", ko: "페이지 맞춤", fr: "Ajuster à la page", de: "An Seite anpassen", es: "Ajustar a la página" },
   rotateLeft: { en: "Rotate left", ja: "左に回転", zh: "向左旋转", ko: "왼쪽으로 회전", fr: "Pivoter à gauche", de: "Nach links drehen", es: "Girar a la izquierda" },
   rotateRight: { en: "Rotate right", ja: "右に回転", zh: "向右旋转", ko: "오른쪽으로 회전", fr: "Pivoter à droite", de: "Nach rechts drehen", es: "Girar a la derecha" },
@@ -172,6 +173,8 @@ const localizeChrome = () => {
       if (el.hasAttribute("aria-label")) el.setAttribute("aria-label", uiString(key));
     }
   };
+  setTitle("pdf-slide-toggle", "slides");
+  document.querySelector("#pdf-slide-toggle span").textContent = uiString("slides");
   setTitle("pdf-more", "moreActions");
   setTitle("pdf-sidebar-toggle", "sidebar");
   setTitle("pdf-sidebar-close", "hideSidebar");
@@ -2614,6 +2617,16 @@ const initPdfViewer = () => {
       ...(extra || {}),
     }, "*");
   };
+  // The Live frame owns Beamer's page mapping and playback clock. Only
+  // expose the switch for a surface that advertises this capability.
+  const slideToggle = document.getElementById("pdf-slide-toggle");
+  const updateSlideToggle = (data) => {
+    slideToggle.hidden = !data?.slides;
+    slideToggle.setAttribute("aria-pressed", String(data?.slides?.active === true));
+  };
+  slideToggle.addEventListener("click", () => {
+    if (isLive() && !slideToggle.hidden) postLive("toggle-slides", { page: liveToolbar.page, locale: uiLocale });
+  });
   const paperKey = "tex64.appearance.darkPdfPages";
   const syncPaperColor = () => {
     let dark = false;
@@ -3107,6 +3120,7 @@ const initPdfViewer = () => {
         discardRetainedPaper();
         liveFrame.setAttribute("aria-hidden", "false");
         liveFrame.dataset.livePhase = "active";
+        updateSlideToggle(latestData);
         renderLiveToolbar();
         setStatus("", "idle");
         renderLiveStatus(latestData);
@@ -3422,7 +3436,10 @@ const initPdfViewer = () => {
     }
     if (Number.isInteger(liveActivation.documentEpoch) &&
         Number(data.documentEpoch) !== liveActivation.documentEpoch) return;
-    if (!data.action) liveViewportCenter = data.viewportCenter ?? null;
+    if (!data.action) {
+      updateSlideToggle(data);
+      liveViewportCenter = data.viewportCenter ?? null;
+    }
     if (data.action === "source") {
       if (!isReverseSynctexEnabled()) return;
       bridge?.postMessage?.({
