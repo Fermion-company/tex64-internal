@@ -287,6 +287,8 @@ test("the handoff holds until the reveal: a snapshot that loses the point calls 
     paperEditor: { isEditing: () => false }, discardRetainedPaper: noop,
     // (no reopened paper carries a patch of what was typed)
     opening: { clear: noop },
+    // (the toolbar's Slides toggle)
+    updateSlideToggle: noop,
   });
   vm.runInContext(span("  const cancelLiveReveal =", "  const cancelLiveErrorSurface =") +
     span("  const liveViewportPositioned =", "  // After a Build") +
