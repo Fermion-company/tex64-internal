@@ -28,6 +28,10 @@ const QUIET_MS = 90_000;
 // watched it stay quiet this long: a running owner touches it every
 // HEARTBEAT_MS, so only a suspended owner can lose it this way.
 const UNKNOWN_OWNER_MS = 30_000;
+// How often a lock seen to be let go of is tried again regardless of the wait:
+// a name that cannot be linked nor read (a stale directory listing, a dangling
+// link) looks the same each time.
+const FREED_TRIES = 20;
 // A recovery file this old belongs to no save still in progress.
 const RECOVERY_STALE_MS = 10 * 60_000;
 // A recovery file is written once, in one go, when it is created. Changed
@@ -131,7 +135,9 @@ async function hasLiveRecord(hash, directory, validate, ownership, deadline) {
     try {
       validate?.(directory);
       const file = path.join(directory, `${hash}.${generation}.lock`);
-      const state = await judgeGeneration(file, await readRecord(file), ownership, deadline - performance.now());
+      const record = await readRecord(file);
+      // A record that could be read a moment ago is no unreadable namespace.
+      const state = await judgeGeneration(file, record, ownership, deadline - performance.now()).catch(() => "held");
       if (state === "held") return true;
       if (state === "dead") generation += 1;
     } catch (error) {
@@ -157,6 +163,7 @@ async function acquire(hash, directory, deadline, validate, ownership) {
   // would report a file nobody holds as busy. A reader then opens a save that
   // was interrupted halfway as it lies, and a save is turned away.
   let again;
+  let freed = 0;
   try {
     // Prepare the O_EXCL record before publishing it with an exclusive link.
     // A process killed during prepare cannot leave an unreadable held lock.
@@ -191,7 +198,8 @@ async function acquire(hash, directory, deadline, validate, ownership) {
       } catch (error) {
         if (error.code === "ENOENT") {
           await fs.stat(candidate); // directory removal calls for a new storage probe
-          again = true;
+          freed += 1;
+          again = freed <= FREED_TRIES;
           continue;
         }
         if (error instanceof SyntaxError) throw fileBusy(error);

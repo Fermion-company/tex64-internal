@@ -252,6 +252,15 @@ if (process.argv[2] === "hold-child") {
       assert.equal(read, true);
       assert.equal(await fsp.readFile(doc, "utf8"), "the only writer");
 
+      // A name that stays taken but never reads is given up on, not tried for ever.
+      shift = late;
+      await fsp.writeFile(lock, record(4_100_012));
+      const missing = t.mock.method(fsp, "readFile", (file, ...rest) => file === lock
+        ? Promise.reject(Object.assign(new Error("no such file"), { code: "ENOENT" })) : readFile.call(fsp, file, ...rest));
+      await assert.rejects(writeProjectFile(doc, "never written", { directory: () => f.locks }), { code: "FILE_WRITE_BUSY" });
+      missing.mock.restore();
+      await fsp.rm(lock);
+
       // The same in the other folder locks may be kept in: its new owner counts.
       shift = 0;
       t.mock.method(os, "tmpdir", () => f.base);
@@ -868,7 +877,9 @@ if (process.argv[2] === "hold-child") {
   test("a folder switch learns a quiet owner's start time off the event loop", { timeout: 20_000 }, async (t) => {
     const { WorkspaceWindowLock } = require("../electron/services/workspace-window-lock.cjs");
     const { createFolderSwitchClaim } = require("../electron/services/folder-switch-claim.cjs");
-    const longestStall = async () => {
+    const longestStall = async (attempt) => {
+      // Other pids each time: an answer kept from the last attempt would hide a stall.
+      const [reusedPid, suspendedPid] = [4_100_101 + 10 * attempt, 4_100_102 + 10 * attempt];
       const f = await sandbox(t);
       const lockDir = path.join(f.base, "open-workspaces");
       const reused = path.join(f.base, "reused");
@@ -876,8 +887,8 @@ if (process.argv[2] === "hold-child") {
       await fsp.mkdir(reused);
       await fsp.mkdir(suspended);
       const startedAt = Date.now() - 3_600_000;
-      await quietClaim(lockDir, reused, 1, { pid: 4_100_001, token: "earlier", startedAt });
-      await quietClaim(lockDir, suspended, 1, { pid: 4_100_002, token: "sleeping", startedAt });
+      await quietClaim(lockDir, reused, 1, { pid: reusedPid, token: "earlier", startedAt });
+      await quietClaim(lockDir, suspended, 1, { pid: suspendedPid, token: "sleeping", startedAt });
       let asked = 0;
       const lock = new WorkspaceWindowLock({
         directory: () => lockDir,
@@ -886,7 +897,7 @@ if (process.argv[2] === "hold-child") {
         startTimeAsync: async (pid) => {
           asked += 1;
           await delay(150);
-          return pid === 4_100_001 ? startedAt + 3_600_000 : startedAt;
+          return pid === reusedPid ? startedAt + 3_600_000 : startedAt;
         },
       });
       t.after(() => lock.releaseAll());
@@ -911,7 +922,7 @@ if (process.argv[2] === "hold-child") {
     // (3 of 614 runs on Windows runners); a switch that holds up the event
     // loop does so every time.
     const gaps = [];
-    do gaps.push(await longestStall()); while (gaps.at(-1) >= 100 && gaps.length < 3);
+    do gaps.push(await longestStall(gaps.length)); while (gaps.at(-1) >= 100 && gaps.length < 3);
     assert.ok(gaps.at(-1) < 100, `event loop stalled for ${gaps.map(Math.round).join(", ")} ms`);
   });
 
