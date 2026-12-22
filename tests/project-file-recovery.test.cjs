@@ -13,8 +13,9 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
-  writeProjectFile, withProjectFileWrites, isStagingName, ownerGone,
+  writeProjectFile, withProjectFileWrites, recoverProjectFile, isStagingName, ownerGone,
 } = require("../electron/services/project-file-writes.cjs");
+const { temporaryLockDirectory } = require("../electron/services/app-storage.cjs");
 
 const mac = process.platform === "darwin";
 const uuid = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
@@ -94,6 +95,12 @@ if (process.argv[2] === "hold-child") {
 
   const leftovers = async (directory) => (await fsp.readdir(directory)).filter(isStagingName);
 
+  const lockFor = async (f, file) => {
+    const key = process.platform === "win32" ? fs.realpathSync.native(file).toLowerCase() : fs.realpathSync.native(file);
+    await fsp.mkdir(f.locks, { recursive: true });
+    return path.join(f.locks, `${createHash("sha256").update(key).digest("hex")}.0.lock`);
+  };
+
   for (const [label, before, after] of [
     ["a shrinking", "old stale tail\n".repeat(300), "NEW\n"],
     ["a growing", "short\n", "a much longer replacement\n".repeat(300)],
@@ -142,6 +149,119 @@ if (process.argv[2] === "hold-child") {
       }
       assert.ok(torn >= 1, "the interruptions must reach a torn file");
       t.diagnostic(`${torn} torn states, each restored to the old version`);
+    });
+  }
+
+  // On a Windows machine short of processor time, judging the lock a killed
+  // saver had left was seen to take 1.8 s, longer than the lock wait: the lock
+  // was then reported as held, and the reopen left the save as it lay. Here the
+  // wait runs out at each point in turn where it is looked at.
+  test("a dead saver's lock is taken over wherever the lock wait runs out, on reopening and on the next save", { timeout: 60_000 }, async (t) => {
+    const f = await sandbox(t);
+    const doc = path.join(f.root, "doc.tex");
+    const alias = path.join(f.base, "alias.tex");
+    const before = "old stale tail\n".repeat(300);
+    const now = performance.now.bind(performance);
+    let looks = null;
+    let expiresAt = 0;
+    const clock = t.mock.method(performance, "now", () => now() + (looks !== null && ++looks > expiresAt ? 60_000 : 0));
+    t.after(() => clock.mock.restore());
+    for (const [label, settle, expected] of [
+      ["reopen", () => recoverProjectFile(doc, { directory: () => f.locks }), before],
+      ["save", () => writeProjectFile(doc, "the next save\n", { directory: () => f.locks }), "the next save\n"],
+    ]) {
+      let lookedAt = Infinity;
+      for (expiresAt = 1; expiresAt < lookedAt; expiresAt++) {
+        for (const file of [doc, alias]) await fsp.rm(file, { force: true });
+        await fsp.rm(f.locks, { recursive: true, force: true });
+        await fsp.writeFile(doc, before);
+        // A second link keeps the save in place on every platform.
+        await fsp.link(doc, alias);
+        assert.equal(await interrupt({ file: doc, content: "NEW\n", locks: f.locks, name: "truncate", mode: "before" }), null);
+        assert.equal(await fsp.readFile(doc, "utf8"), `NEW\n${before.slice(4)}`, "written, not yet cut to length");
+        assert.ok((await fsp.readdir(f.locks)).some((name) => name.endsWith(".0.lock")), "the saver left its lock");
+        looks = 0;
+        try {
+          await settle();
+          lookedAt = looks;
+        } finally {
+          looks = null;
+        }
+        const where = `${label}, the wait over from look ${expiresAt + 1} of ${lookedAt}`;
+        assert.equal(await fsp.readFile(doc, "utf8"), expected, where);
+        assert.deepEqual(await leftovers(f.root), [], where);
+      }
+      assert.ok(lookedAt > 2, "the wait is looked at while the dead saver's lock is judged");
+      t.diagnostic(`${label}: taken over wherever the wait ran out (${lookedAt} looks)`);
+    }
+  });
+
+  // An owner that lets go of its lock and quits while its record is being
+  // judged is gone too, but its generation is free, or already someone else's.
+  for (const [waited, late] of [["within the lock wait", 0], ["past the lock wait", 60_000]]) {
+    test(`a lock that changed hands while its last owner was judged is not passed over, ${waited}`, { timeout: 20_000 }, async (t) => {
+      const f = await sandbox(t);
+      const doc = path.join(f.root, "doc.tex");
+      await fsp.writeFile(doc, "before");
+      const lock = await lockFor(f, doc);
+      const record = (pid) => JSON.stringify({ pid, startedAt: Date.now() - 1_000, token: `owner-${pid}`, acquiredAt: Date.now() });
+      const now = performance.now.bind(performance);
+      let shift = 0;
+      const clock = t.mock.method(performance, "now", () => now() + shift);
+      t.after(() => clock.mock.restore());
+      const judged = (then) => ({
+        isAlive: (pid) => {
+          if (pid !== 4_100_011) return pid === 4_100_012 || pidAliveReal(pid);
+          then();
+          shift = late;
+          return false;
+        },
+      });
+
+      // Taken by another process that is still running: this save must wait.
+      await fsp.writeFile(lock, record(4_100_011));
+      const taken = judged(() => fs.writeFileSync(lock, record(4_100_012)));
+      await assert.rejects(writeProjectFile(doc, "second writer", { directory: () => f.locks, ownership: taken }), { code: "FILE_WRITE_BUSY" });
+      assert.equal(await fsp.readFile(doc, "utf8"), "before", "the lock's new owner is alone");
+      assert.equal(JSON.parse(await fsp.readFile(lock, "utf8")).pid, 4_100_012);
+
+      // Free again: taken in the same place, where the next process looks first.
+      shift = 0;
+      await fsp.writeFile(lock, record(4_100_011));
+      const freed = judged(() => fs.rmSync(lock));
+      await withProjectFileWrites([doc], async () => {
+        assert.deepEqual((await fsp.readdir(f.locks)).filter((name) => name.endsWith(".lock")), [path.basename(lock)]);
+        assert.equal(JSON.parse(await fsp.readFile(lock, "utf8")).pid, process.pid);
+      }, { directory: () => f.locks, ownership: freed });
+
+      // Let go before its record could be read at all.
+      shift = 0;
+      await fsp.writeFile(lock, record(4_100_012));
+      const readFile = fsp.readFile;
+      let read = false;
+      const reading = t.mock.method(fsp, "readFile", (file, ...rest) => {
+        if (file === lock && !read) {
+          read = true;
+          fs.rmSync(lock);
+          shift = late;
+        }
+        return readFile.call(fsp, file, ...rest);
+      });
+      await writeProjectFile(doc, "the only writer", { directory: () => f.locks });
+      reading.mock.restore();
+      assert.equal(read, true);
+      assert.equal(await fsp.readFile(doc, "utf8"), "the only writer");
+
+      // The same in the other folder locks may be kept in: its new owner counts.
+      shift = 0;
+      t.mock.method(os, "tmpdir", () => f.base);
+      const fallback = temporaryLockDirectory();
+      await fsp.mkdir(fallback, { mode: 0o700 });
+      const elsewhere = path.join(fallback, path.basename(lock));
+      await fsp.writeFile(elsewhere, record(4_100_011));
+      const takenElsewhere = judged(() => fs.writeFileSync(elsewhere, record(4_100_012)));
+      await assert.rejects(writeProjectFile(doc, "second writer", { directory: () => f.locks, ownership: takenElsewhere }), { code: "FILE_WRITE_BUSY" });
+      assert.equal(await fsp.readFile(doc, "utf8"), "the only writer");
     });
   }
 
@@ -913,12 +1033,6 @@ if (process.argv[2] === "hold-child") {
     const real = await processStartTimeAsync(process.pid, { cache });
     if (real !== null) assert.ok(Math.abs(real - (Date.now() - process.uptime() * 1000)) < 5_000);
   });
-
-  const lockFor = async (f, file) => {
-    const key = process.platform === "win32" ? fs.realpathSync.native(file).toLowerCase() : fs.realpathSync.native(file);
-    await fsp.mkdir(f.locks, { recursive: true });
-    return path.join(f.locks, `${createHash("sha256").update(key).digest("hex")}.0.lock`);
-  };
 
   test("saves wait out a genuinely live owner and take over a reused pid once its slow lookup answers", { timeout: 20_000 }, async (t) => {
     const f = await sandbox(t);
