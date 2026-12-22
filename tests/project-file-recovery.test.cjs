@@ -865,46 +865,54 @@ if (process.argv[2] === "hold-child") {
     return file;
   };
 
-  test("a folder switch learns a quiet owner's start time off the event loop", { timeout: 10_000 }, async (t) => {
+  test("a folder switch learns a quiet owner's start time off the event loop", { timeout: 20_000 }, async (t) => {
     const { WorkspaceWindowLock } = require("../electron/services/workspace-window-lock.cjs");
     const { createFolderSwitchClaim } = require("../electron/services/folder-switch-claim.cjs");
-    const f = await sandbox(t);
-    const lockDir = path.join(f.base, "open-workspaces");
-    const reused = path.join(f.base, "reused");
-    const suspended = path.join(f.base, "suspended");
-    await fsp.mkdir(reused);
-    await fsp.mkdir(suspended);
-    const startedAt = Date.now() - 3_600_000;
-    await quietClaim(lockDir, reused, 1, { pid: 4_100_001, token: "earlier", startedAt });
-    await quietClaim(lockDir, suspended, 1, { pid: 4_100_002, token: "sleeping", startedAt });
-    let asked = 0;
-    const lock = new WorkspaceWindowLock({
-      directory: () => lockDir,
-      isAlive: (pid) => pid > 4_100_000 || pidAliveReal(pid),
-      startTimeOf: () => { throw new Error("no synchronous lookup on this path"); },
-      startTimeAsync: async (pid) => {
-        asked += 1;
-        await delay(150);
-        return pid === 4_100_001 ? startedAt + 3_600_000 : startedAt;
-      },
-    });
-    t.after(() => lock.releaseAll());
-    let root = null;
-    const claim = createFolderSwitchClaim({ lock, currentRoot: () => root, takenError: () => new Error("taken") });
-    let gap = 0;
-    let last = performance.now();
-    const ticker = setInterval(() => { gap = Math.max(gap, performance.now() - last); last = performance.now(); }, 2);
-    try {
-      await claim.reserve(reused, async () => {});
-      root = reused;
-      await assert.rejects(claim.reserve(suspended, async () => {}), /taken/);
-    } finally {
-      clearInterval(ticker);
-    }
-    assert.ok(gap < 100, `event loop stalled for ${gap} ms`);
-    assert.equal(asked, 2);
-    assert.equal(lock.owns(reused), true);
-    assert.equal(lock.owns(suspended), false);
+    const longestStall = async () => {
+      const f = await sandbox(t);
+      const lockDir = path.join(f.base, "open-workspaces");
+      const reused = path.join(f.base, "reused");
+      const suspended = path.join(f.base, "suspended");
+      await fsp.mkdir(reused);
+      await fsp.mkdir(suspended);
+      const startedAt = Date.now() - 3_600_000;
+      await quietClaim(lockDir, reused, 1, { pid: 4_100_001, token: "earlier", startedAt });
+      await quietClaim(lockDir, suspended, 1, { pid: 4_100_002, token: "sleeping", startedAt });
+      let asked = 0;
+      const lock = new WorkspaceWindowLock({
+        directory: () => lockDir,
+        isAlive: (pid) => pid > 4_100_000 || pidAliveReal(pid),
+        startTimeOf: () => { throw new Error("no synchronous lookup on this path"); },
+        startTimeAsync: async (pid) => {
+          asked += 1;
+          await delay(150);
+          return pid === 4_100_001 ? startedAt + 3_600_000 : startedAt;
+        },
+      });
+      t.after(() => lock.releaseAll());
+      let root = null;
+      const claim = createFolderSwitchClaim({ lock, currentRoot: () => root, takenError: () => new Error("taken") });
+      let gap = 0;
+      let last = performance.now();
+      const ticker = setInterval(() => { gap = Math.max(gap, performance.now() - last); last = performance.now(); }, 2);
+      try {
+        await claim.reserve(reused, async () => {});
+        root = reused;
+        await assert.rejects(claim.reserve(suspended, async () => {}), /taken/);
+      } finally {
+        clearInterval(ticker);
+      }
+      assert.equal(asked, 2);
+      assert.equal(lock.owns(reused), true);
+      assert.equal(lock.owns(suspended), false);
+      return gap;
+    };
+    // A busy machine stops a process for this long by itself now and then
+    // (3 of 614 runs on Windows runners); a switch that holds up the event
+    // loop does so every time.
+    const gaps = [];
+    do gaps.push(await longestStall()); while (gaps.at(-1) >= 100 && gaps.length < 3);
+    assert.ok(gaps.at(-1) < 100, `event loop stalled for ${gaps.map(Math.round).join(", ")} ms`);
   });
 
   test("an owner's later check never waits for the OS: undecided until the answer arrives", { timeout: 10_000 }, async (t) => {
