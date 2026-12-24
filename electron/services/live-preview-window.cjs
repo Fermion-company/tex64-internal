@@ -523,9 +523,11 @@ class LivePreviewWindow {
     if (!overlays) return state.probing ? { pending: true } : null;
     state.made = { rootText, index, seeds: state.seeds, overlays };
     state.unitPath = units[index].filePath;
+    // the Build paper's sheets around the chapter, while the state in hand is that paper's
+    const outer = state.paperKey === paperKey ? outerSheets({ units, index, seeds: state.seeds, paper, rootPath }) : null;
     return { overlays, rootText: windowRootText(rootText), unitPath: state.unitPath, pending: Boolean(state.probing),
-      // the Build paper's sheets around the chapter, while the state in hand is that paper's
-      outer: state.paperKey === paperKey ? outerSheets({ units, index, seeds: state.seeds, paper, rootPath }) : null };
+      // (named, so that the viewer can tell another chapter from another Build)
+      outer: outer && { ...outer, chapter: path.relative(path.dirname(rootPath), state.unitPath).split(path.sep).join("/") } };
   }
 
   stop() {

@@ -178,7 +178,9 @@ test("a moved project keeps its saved state, and drops one written with the old 
     fs.renameSync(dir, moved);
     let probes = 0;
     const later = () => new LivePreviewWindow({ runProbe: async () => { probes += 1; return RECORD; } });
-    assert.equal((await ask(later(), moved)).unitPath, path.join(moved, "tex", "three.tex"));
+    const reopened = await ask(later(), moved);
+    assert.equal(reopened.unitPath, path.join(moved, "tex", "three.tex"));
+    assert.equal(reopened.outer.chapter, "tex/three.tex");
     assert.equal(probes, 0);
     const folder = path.join(moved, ".tex64", "live-window");
     const file = path.join(folder, fs.readdirSync(folder).find((name) => name.endsWith(".json")));
