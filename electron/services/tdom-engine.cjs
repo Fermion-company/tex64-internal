@@ -373,6 +373,11 @@ class TdomEngineService {
     return plan;
   }
 
+  // Another file came to the front while push `sync` waits for its answer.
+  moveInFront({ sync, activePath } = {}) {
+    if (this.inFront && sync === this.syncId && typeof activePath === "string") this.inFront.path = activePath;
+  }
+
   fileInFront(snapshot, payload) {
     return this.inFront?.sessionKey === snapshot.sessionKey ? this.inFront.path : payload.activePath;
   }

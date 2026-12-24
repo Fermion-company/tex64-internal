@@ -42,14 +42,15 @@ const createClock = () => {
   };
 };
 
-const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null, initialText = "initial" } = {}) => {
+const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null, initialText = "initial", holdPushes = false } = {}) => {
   const clock = createClock();
   const pdfCompiles = [], pdfPapers = [], commandChecks = [], errors = [];
   let unavailable = null, pdfError = null, pdfWarning = null;
   const pushes = [], edits = [], focuses = [], polls = new Map(), listeners = new Map();
   let text = initialText, enabled = true, changeSettings, contentChanged, cursorChanged, engineExited;
   let limited = limitedAtStart, starts = 0, compileEngine = "lualatex", editAnswer = null;
-  let startAnswer = failingStart, crashOnPush = false;
+  let startAnswer = failingStart, crashOnPush = false, heldPushes = holdPushes ? [] : null;
+  const fronts = [];
   const shown = [], status = { running: true, state: "ready", pageLimited: false };
   const model = { path: initialPath };
   const editor = {
@@ -101,9 +102,11 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
           queueMicrotask(() => engineExited({ error: "tdom engine exited (code=null signal=SIGSEGV)" }));
           return Promise.reject(new Error("socket hang up"));
         }
+        if (heldPushes) return new Promise(resolve => heldPushes.push(() => resolve({ ok: true, url: "http://preview", srcRev: pushes.length, windowed: true })));
         if (limited) return Promise.resolve({ ok: true, limited: true, pages: 389, ...(limited === "pending" ? { pending: true } : {}) });
         return Promise.resolve({ ok: true, url: "http://preview", srcRev: pushes.length });
       },
+      async inFront(payload) { fronts.push(payload); },
       edit(payload) {
         edits.push({ at: clock.now(), payload });
         const answer = editAnswer ?? { ok: true, srcRev: pushes.length + edits.length };
@@ -172,6 +175,8 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
     setPdfWarning(value) { pdfWarning = value; },
     failStart(answer) { startAnswer = answer; },
     setCrashOnPush(value) { crashOnPush = value; },
+    answerPushes() { const held = heldPushes; heldPushes = null; for (const answer of held) answer(); },
+    fronts,
     commandChecks, errors,
     starts: () => starts,
     shown, status,
@@ -323,6 +328,46 @@ test("a chapter opened first follows its book, and waits for main to name it", a
   // several books read it: none is guessed
   const shared = await open({ getDocumentFor: path => path, getDocumentsIncluding: () => ["a.tex", "b.tex"] });
   assert.equal(shared.h.pushes.at(-1).payload.rootFile, chapter);
+});
+
+test("of several books that read a chapter, Live takes the one built, else the one the chapter names, not the detected root", async () => {
+  const chapter = "tex/one.tex";
+  const open = async (over) => {
+    const h = await setup({ ready: false, initialPath: chapter,
+      initialText: "\\documentclass[../b]{subfiles}\n\\begin{document}\nOne\n\\end{document}\n",
+      documentResolution: { getRootFile: () => "a.tex", getRootSource: () => "auto", getLastBuildTarget: () => null,
+        getDocumentFor: path => path, getDocumentsIncluding: () => ["a.tex", "b.tex", "c.tex"], ...over } });
+    await h.clock.advance(400);
+    return h.pushes.at(-1).payload.rootFile;
+  };
+  assert.equal(await open({}), "b.tex");
+  assert.equal(await open({ getLastBuildTarget: () => "c.tex" }), "c.tex");
+  assert.equal(await open({ getLastBuildTarget: () => "c.tex", getRootSource: () => "manual" }), "a.tex");
+  // the class line names a book main does not know: the detected root is all there is
+  assert.equal(await open({ getDocumentsIncluding: () => ["a.tex", "c.tex"] }), "a.tex");
+});
+
+test("a file clicked while main still holds the push is told to main, and asked for whole after the answer", async () => {
+  const root = "/project/main.tex", chapter = "/project/tex/two.tex";
+  const h = await setup({ ready: false, rootFile: root, holdPushes: true, documentResolution: { getDocumentFor: () => root } });
+  await h.clock.advance(400);
+  assert.equal(h.pushes.length, 1);
+  const { sync } = h.pushes[0].payload;
+  h.poll();
+  assert.deepEqual(h.fronts, [], "nothing moved");
+  h.switchFile(chapter, "two");
+  h.poll();
+  h.poll();
+  assert.deepEqual(h.fronts, [{ sync, activePath: chapter }], "once");
+  assert.equal(h.pushes.length, 1, "no second push meanwhile");
+  h.answerPushes();
+  await h.clock.advance(16);
+  h.poll();
+  await h.clock.advance(16);
+  assert.equal(h.pushes.at(-1).payload.activePath, chapter);
+  h.switchFile(root, "initial");
+  h.poll();
+  assert.equal(h.fronts.length, 1, "an answered push is not moved");
 });
 
 test("switching the preview off sends nothing, and on again sends the latest text whole", async () => {

@@ -403,6 +403,7 @@ export type TdomBridge = {
     activePath?: string;
     clientEditAtEpochMs?: number;
   }) => Promise<{ ok: boolean; url?: string; srcRev?: number; error?: string; limited?: boolean; pending?: boolean; pages?: number; windowed?: boolean }>;
+  inFront?: (payload: { sync: number; activePath: string }) => Promise<void>;
   edit?: (payload: { sync: number; edits: TdomEdit[]; clientEditAtEpochMs?: number }) =>
     Promise<{ ok: boolean; srcRev?: number; resync?: boolean; stale?: boolean; error?: string }>;
   fallbackMath?: (payload: unknown) => Promise<unknown>;

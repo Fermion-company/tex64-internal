@@ -212,12 +212,14 @@ test("a chapter clicked while the engine starts is the one the book is opened in
       buffers: [{ path: "tex/two.tex", text: "\\chapter{two} edited\n" }] });
     const first = push("book.tex", 1);
     await reached;
-    const second = push("tex/two.tex", 2);
+    // (the renderer tells main of the click; its next push waits for this answer)
+    service.moveInFront({ sync: 7, activePath: "tex/three.tex" });
+    service.moveInFront({ sync: 1, activePath: "tex/two.tex" });
     service.go();
     await first;
     assert.deepEqual([...opened[0].overlays].sort(), [[at("one"), ""], [at("three"), ""], [at("two"), "\\chapter{two} edited\n"]]);
     assert.deepEqual([...service.windowHollow].sort(), [at("one"), at("three")]);
-    await second;
+    await push("tex/two.tex", 2);
     assert.equal(opened.length, 1);
     assert.deepEqual(edits.at(-1).edits.slice(1).map((edit) => edit.file).sort(), [at("one"), at("three"), at("two")]);
     service.stop();

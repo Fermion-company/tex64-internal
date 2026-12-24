@@ -165,8 +165,17 @@ export const initCodeLivePreview = ({
   };
   // A chapter of a book (subfiles): its class line names the book, and
   // main names it both a document of its own and a part of that book.
-  const isSubfileSource = (text: string) =>
-    /^(?:[ \t]*(?:%[^\n]*)?\r?\n)*[ \t]*\\documentclass\s*\[[^\]]*\]\s*\{subfiles\}/.test(text.slice(0, STANDALONE_SCAN));
+  const subfileBook = (text: string) =>
+    /^(?:[ \t]*(?:%[^\n]*)?\r?\n)*[ \t]*\\documentclass\s*\[([^\]]*)\]\s*\{subfiles\}/.exec(text.slice(0, STANDALONE_SCAN))?.[1].trim() ?? null;
+  // Whether `file` is the book that `chapter` names from its own folder.
+  const isBookOf = (chapter: string, book: string, file: string) => {
+    const parts: string[] = [];
+    for (const part of `${chapter.replace(/[^/]*$/, "")}${book}`.split("/")) {
+      if (part === "..") parts.pop();
+      else if (part && part !== ".") parts.push(part);
+    }
+    return parts.join("/").replace(/\.tex$/i, "") === file.replace(/^\/+/, "").replace(/\.tex$/i, "");
+  };
   // The answer for a file holds until an edit lands before the point that
   // decided it (the end of its \begin{document} line, or the end of the scan).
   const standaloneAnswers = new WeakMap<object, { value: boolean; decidedBy: number }>();
@@ -216,7 +225,7 @@ export const initCodeLivePreview = ({
   };
 
   // `undefined`: main has not said yet which document the file belongs to.
-  const liveRootFor = (path: string | null, isStandalone: () => boolean, isSubfile: () => boolean) => {
+  const liveRootFor = (path: string | null, isStandalone: () => boolean, bookNamed: () => string | null) => {
     const configuredRoot = getRootFile();
     const isTex = Boolean(path && path.toLowerCase().endsWith(".tex"));
     if (!isTex) {
@@ -247,11 +256,19 @@ export const initCodeLivePreview = ({
       // chapter itself was built or chosen: on its own it reads "../book",
       // which TeX finds neither from here nor from a Build.
       if ((owner === undefined || owner === path) && path !== configuredRoot &&
-          getLastBuildTarget?.() !== path && isSubfile()) {
-        if (owner === undefined) return undefined;
-        const including = getDocumentsIncluding?.(path) ?? [];
-        const book = [configuredRoot, getLastBuildTarget?.()].find((file) => file && including.includes(file)) ??
-          (including.length === 1 ? including[0] : null);
+          getLastBuildTarget?.() !== path) {
+        const named = bookNamed();
+        if (named !== null && owner === undefined) return undefined;
+        const including = named !== null ? getDocumentsIncluding?.(path) ?? [] : [];
+        // The detected root comes last: with two books of the same chapter it
+        // says nothing about which of them is meant.
+        const book = [
+          getRootSource?.() === "manual" ? configuredRoot : null,
+          getLastBuildTarget?.(),
+          including.find((file) => isBookOf(path, named ?? "", file)),
+          configuredRoot,
+          including.length === 1 ? including[0] : null,
+        ].find((file) => file && including.includes(file));
         if (book) return book;
       }
       if (owner && /\.tex$/i.test(owner)) return owner;
@@ -479,7 +496,7 @@ export const initCodeLivePreview = ({
     const workspaceRoot = getWorkspaceRoot();
     const rootFile = liveRootFor(current?.path ?? null,
       () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""),
-      () => Boolean(current) && isSubfileSource(readEditorText(current!.editor)));
+      () => current ? subfileBook(readEditorText(current.editor)) : null);
     if (rootFile === undefined) return null;
     if (workspaceRoot && rootFile) {
       return {
@@ -733,6 +750,17 @@ export const initCodeLivePreview = ({
     api.onWillDisposeModel?.(onModelDisposed);
   };
 
+  // The push main has not answered yet: while the engine starts, main opens
+  // the document in the chapter that is in front by then.
+  let waitingPush: { sync: number; sessionKey: string; path?: string } | null = null;
+  const moveWaitingPush = () => {
+    const session = waitingPush ? currentSession() : null;
+    const path = session?.current?.path;
+    if (!waitingPush || !session || !path || session.sessionKey !== waitingPush.sessionKey || path === waitingPush.path) return;
+    waitingPush.path = path;
+    void bridge?.inFront?.({ sync: waitingPush.sync, activePath: path });
+  };
+
   // One full push: the snapshot goes now, in order with the edits around it.
   const sendPush = async (snapshot: NonNullable<ReturnType<typeof currentSnapshot>>, releaseBuildView: number | null) => {
     if (!bridge?.push) return;
@@ -772,12 +800,14 @@ export const initCodeLivePreview = ({
       });
       try {
         const pushing = bridge.push({ ...snapshot.payload, sync: pushSync });
+        waitingPush = { sync: pushSync, sessionKey: snapshot.sessionKey, path: snapshot.payload.activePath };
         // A document being opened: where the caret stands in it goes along,
         // and the engine makes the paragraph there ready to be typed in.
         if (snapshot.sessionKey !== liveSessionKey) debouncedFocus();
         result = await pushing;
       } finally {
         off?.();
+        if (waitingPush?.sync === pushSync) waitingPush = null;
         if (openingFor === snapshot.sessionKey) openingFor = null;
       }
       if (!result?.ok) failure = result?.error || "live preview push failed";
@@ -909,6 +939,7 @@ export const initCodeLivePreview = ({
   // ---- deciding what to send -------------------------------------------
 
   const pushCurrent = () => {
+    moveWaitingPush();
     // Only a start in flight (or backing off) holds the push: a document past
     // the Live length compiles with the engine stopped, and asking main again
     // for it (a Build, a chapter it was still reading) is a push main answers

@@ -539,8 +539,11 @@ class LivePreviewWindow {
     for (const file of [activePath].flat()) {
       if (index < 0 && file) index = unitIndexOf(path.resolve(file), units, this.readText, path.dirname(rootPath));
     }
-    if (index < 0) index = units.findIndex((unit) => unit.filePath === state.unitPath);
-    if (index < 0) index = 0;
+    if (index < 0) {
+      index = units.findIndex((unit) => unit.filePath === state.unitPath);
+      // (a chapter of an earlier session, of which this Build says nothing)
+      if (index < 0 || !state.seeds.has(units[index].filePath)) index = 0;
+    }
     // Asked on every keystroke: the same chapter of the same root with the
     // same state is the same set of files.
     const made = state.made;
