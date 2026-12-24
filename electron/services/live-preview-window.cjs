@@ -386,11 +386,17 @@ class LivePreviewWindow {
     return path.join(projectRoot, ".tex64", "live-window", `${id}.json`);
   }
 
-  loadCached(projectRoot, rootPath, paperKey) {
+  // The files are written relative to the root: a project moved, renamed or
+  // copied keeps the times and sizes `paperKey` is made of. Absolute paths
+  // (earlier versions wrote them) that name no unit here are another folder's.
+  loadCached(projectRoot, rootPath, paperKey, units) {
     try {
       const saved = JSON.parse(fs.readFileSync(this.cacheFile(projectRoot, rootPath), "utf8"));
       if (saved?.paperKey !== paperKey || !Array.isArray(saved.seeds)) return null;
-      return { seeds: new Map(saved.seeds), sheets: saved.sheets ?? null };
+      const rootDir = path.dirname(rootPath);
+      const seeds = new Map(saved.seeds.map(([file, seed]) => [path.resolve(rootDir, file), seed]));
+      if (seeds.size && !units.some((unit) => seeds.has(unit.filePath))) return null;
+      return { seeds, sheets: saved.sheets ?? null };
     } catch { return null; }
   }
 
@@ -415,7 +421,9 @@ class LivePreviewWindow {
     try {
       const file = this.cacheFile(projectRoot, rootPath);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ paperKey, sheets: result.sheets, seeds: [...result.seeds] }));
+      const rootDir = path.dirname(rootPath);
+      const seeds = [...result.seeds].map(([unit, seed]) => [path.relative(rootDir, unit), seed]);
+      fs.writeFileSync(file, JSON.stringify({ paperKey, sheets: result.sheets, seeds }));
     } catch { /* the next session probes again */ }
   }
 
@@ -489,7 +497,7 @@ class LivePreviewWindow {
       this.states.set(rootPath, state);
     }
     if (state.paperKey !== paperKey && !state.probing) {
-      const cached = this.loadCached(projectRoot, rootPath, paperKey);
+      const cached = this.loadCached(projectRoot, rootPath, paperKey, units);
       // what the Build itself wrote down, when it carried the record
       const record = cached ? null : loadBuildRecord(projectRoot, rootPath, paper);
       const built = record ? seedsFromRecord(record, units, paper, path.dirname(rootPath)) : null;

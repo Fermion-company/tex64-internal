@@ -165,6 +165,41 @@ test("a long book is probed once per Build paper, then windows follow the file b
   }
 });
 
+test("a moved project keeps its saved state, and drops one written with the old folder's paths", async () => {
+  const dir = project();
+  const moved = `${dir}-moved`;
+  try {
+    const ask = (window, base) => window.plan({ rootPath: path.join(base, "book.tex"), projectRoot: base,
+      rootText: fs.readFileSync(path.join(base, "book.tex"), "utf8"),
+      activePath: path.join(base, "tex", "three.tex"), paper: { pages: 250, mtimeMs: 1, size: 10 } });
+    const first = new LivePreviewWindow({ runProbe: async () => RECORD });
+    await ask(first, dir);
+    await first.states.get(path.join(dir, "book.tex")).probing;
+    fs.renameSync(dir, moved);
+    let probes = 0;
+    const later = () => new LivePreviewWindow({ runProbe: async () => { probes += 1; return RECORD; } });
+    assert.equal((await ask(later(), moved)).unitPath, path.join(moved, "tex", "three.tex"));
+    assert.equal(probes, 0);
+    const folder = path.join(moved, ".tex64", "live-window");
+    const file = path.join(folder, fs.readdirSync(folder).find((name) => name.endsWith(".json")));
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    const absolute = (base) => fs.writeFileSync(file, JSON.stringify({ ...saved,
+      seeds: saved.seeds.map(([unit, seed]) => [path.join(base, unit), seed]) }));
+    absolute(moved);
+    assert.equal((await ask(later(), moved)).unitPath, path.join(moved, "tex", "three.tex"));
+    assert.equal(probes, 0, "the same folder's absolute paths still count");
+    absolute(dir);
+    const window = later();
+    assert.deepEqual(await ask(window, moved), { pending: true });
+    await window.states.get(path.join(moved, "book.tex")).probing;
+    assert.equal(probes, 1);
+    assert.equal((await ask(window, moved)).unitPath, path.join(moved, "tex", "three.tex"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(moved, { recursive: true, force: true });
+  }
+});
+
 test("a probe that broke pages differently from the Build gives no window", async () => {
   const dir = project();
   try {
