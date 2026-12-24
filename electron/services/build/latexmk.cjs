@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { activeTexSource } = require("../tex-build-target.cjs");
 
 // Jump and the realtime preview both read SyncTeX. While the realtime preview
 // is running, a profile argument that switches SyncTeX off is dropped, so the
@@ -54,6 +55,36 @@ const prependKpathseaSearchPath = (env, name, directories) => {
 // commands. Such a name goes as ./name.
 const fileArgument = (fileName) => (String(fileName).startsWith("-") ? `./${fileName}` : fileName);
 
+// TeX looks for `../name` and `./name` from the folder it runs in (and from the
+// output folder), never along TEXINPUTS.
+const NAMED_FILES_RE =
+  /\\(?:documentclass|documentstyle|LoadClass|usepackage|RequirePackage)\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}|\\(?:input|include|subfile|subfileinclude|InputIfFileExists|includegraphics|bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;
+const NAME_EXTENSIONS = ["", ".tex", ".cls", ".sty", ".bib", ".pdf", ".png", ".jpg", ".jpeg", ".eps"];
+
+/** Whether the main file has to be typeset in its own folder: it names a file
+ * that way which is there from its folder, not from the workspace. A chapter
+ * of a book in subfiles names the book so. */
+const runsInOwnFolder = (rootPath, mainFileName) => {
+  const folder = path.dirname(path.resolve(rootPath, mainFileName));
+  if (folder === path.resolve(rootPath)) return false;
+  let source;
+  try { source = activeTexSource(fs.readFileSync(path.resolve(rootPath, mainFileName), "utf8")); } catch { return false; }
+  const there = (base, name) => NAME_EXTENSIONS.some((extension) => {
+    try { return fs.statSync(path.resolve(base, name + extension)).isFile(); } catch { return false; }
+  });
+  let own = false;
+  for (const [, option, declared, read] of source.matchAll(NAMED_FILES_RE)) {
+    const book = declared?.trim() === "subfiles" ? option : null;
+    for (const name of (book ?? read ?? declared).split(",").map((part) => part.trim())) {
+      if (!/^\.\.?\//.test(name) || !there(folder, name)) continue;
+      if (book) return true;
+      if (there(rootPath, name)) return false;
+      own = true;
+    }
+  }
+  return own;
+};
+
 module.exports = (BuildService) => {
   BuildService.prototype.runLatexmk = async function (rootPath, mainFileName, engine, options = {}) {
     const latexmkPath = this.findLatexmk();
@@ -84,9 +115,11 @@ module.exports = (BuildService) => {
     const outDir =
       typeof options?.outDir === "string" && options.outDir.trim() ? options.outDir.trim() : null;
     const hasExplicitOutDirArg = options?.hasExplicitOutDirArg === true;
-    if (!hasExplicitOutDirArg && outDir) {
-      args.push(`-outdir=${outDir}`);
-    }
+    // Only the staged run, whose output folder can be named from anywhere.
+    const ownFolder = options?.stagedOutput === true && !hasExplicitOutDirArg && !!outDir &&
+      runsInOwnFolder(rootPath, mainFileName);
+    if (ownFolder) args.push("-cd", `-outdir=${path.resolve(rootPath, outDir)}`);
+    else if (!hasExplicitOutDirArg && outDir) args.push(`-outdir=${outDir}`);
     args.push(
       engineFlag,
       ...engineArgs,

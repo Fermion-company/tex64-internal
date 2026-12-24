@@ -545,7 +545,7 @@ const resolveIncludesOf = (workspace, rootFile, fromFile) =>
  *    would typeset, those that read the file (the resolver's choice, then
  *    every document that includes it), the document last built, the folder's
  *    main TeX. Each once, and only complete documents: a chapter is never
- *    offered on its own (built alone it only fails, #145).
+ *    offered on its own (#145).
  * `remembered`: the renderer's pick for this file (build-ops-ui chosenTargets).
  */
 const buildTargetChoices = async (workspace, activePath, { remembered = null, recordedReads = loadRecordedReads } = {}) => {
