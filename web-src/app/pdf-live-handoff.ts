@@ -45,6 +45,7 @@ export type LiveHandoff = {
   progress?: string;
   // the point was let go after a stall: the nearest page will do
   released?: boolean;
+  releasedAt?: number;
 };
 
 export type LiveFrameSnapshot = {
@@ -219,18 +220,33 @@ export const stepLiveViewportHandoff = (
   const progress = [Math.min(pageCount, Number(handoff.sync?.page) || 1), positioned,
     data?.painted === true, data?.ready === true, data?.presentationPending === false,
     Number(data?.srcRev) || 0, Number(data?.status?.rev) || 0].join(":");
-  if (handoff.progress !== progress || !Number.isFinite(handoff.progressAt)) {
+  // (a first paper with no page yet is an engine still opening the document,
+  // over ten seconds for a book: nothing has stalled, and there is no nearest
+  // page to let the point go for)
+  const opening = !reset && pageCount === 0;
+  if (opening || handoff.progress !== progress || !Number.isFinite(handoff.progressAt)) {
     handoff.progress = progress;
     handoff.progressAt = now;
   }
   const stalled = now - Number(handoff.progressAt) >= (reset ? Number(handoff.stallMs) : LIVE_RESET_STALL_MS);
   if (positioned && presentable) return { done: true, goto: null, positioned, stalled: false, reload: false };
   const reload = reset && stalled && !positioned && reloadAvailable;
-  if (stalled && !reload) handoff.released = true;
+  if (stalled && !reload && !handoff.released) {
+    handoff.released = true;
+    handoff.releasedAt = now;
+  }
   // Released: the nearest page the frame has, and the reveal as soon as its
-  // paper is presentable.
+  // paper is presentable there. A snapshot from before the frame went there
+  // says nothing about that page: with the Build's sheets at the top painted
+  // the frame was revealed and then scrolled to pages that were still white,
+  // for seven seconds. A frame that does not go is taken where it is after
+  // another stall.
   if (handoff.released) {
-    return { done: presentable, goto: target ?? resolveLiveViewportTarget(handoff.sync, data, true), positioned, stalled: true, reload: false };
+    const nearest = target ?? resolveLiveViewportTarget(handoff.sync, data, true);
+    const there = nearest === null || !("viewportToken" in (data ?? {})) ||
+      data?.viewportToken === liveHandoffSyncFor(handoff, nearest).viewportToken ||
+      now - Number(handoff.releasedAt) >= LIVE_RESET_STALL_MS;
+    return { done: presentable && there, goto: nearest, positioned, stalled: true, reload: false };
   }
   // Once the target exists, retry on snapshots until both its location and
   // token are confirmed (and its paper is painted there).

@@ -100,6 +100,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             return false;
         return !/\\(?:begin\s*\{|part\b|chapter\b|(?:sub)*section\b|input\b|include\b)/.test(source.slice(0, documentClass.index));
     };
+    // A chapter of a book (subfiles): its class line names the book, and
+    // main names it both a document of its own and a part of that book.
+    const isSubfileSource = (text) => /^(?:[ \t]*(?:%[^\n]*)?\r?\n)*[ \t]*\\documentclass\s*\[[^\]]*\]\s*\{subfiles\}/.test(text.slice(0, STANDALONE_SCAN));
     // The answer for a file holds until an edit lands before the point that
     // decided it (the end of its \begin{document} line, or the end of the scan).
     const standaloneAnswers = new WeakMap();
@@ -155,8 +158,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             ? readModelText(model)
             : (_c = (_b = editor.getValue) === null || _b === void 0 ? void 0 : _b.call(editor)) !== null && _c !== void 0 ? _c : "";
     };
-    const liveRootFor = (path, isStandalone) => {
-        var _a, _b;
+    // `undefined`: main has not said yet which document the file belongs to.
+    const liveRootFor = (path, isStandalone, isSubfile) => {
+        var _a, _b, _c, _d;
         const configuredRoot = getRootFile();
         const isTex = Boolean(path && path.toLowerCase().endsWith(".tex"));
         if (!isTex) {
@@ -187,6 +191,18 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                     ((_a = getDocumentsIncluding === null || getDocumentsIncluding === void 0 ? void 0 : getDocumentsIncluding(path)) === null || _a === void 0 ? void 0 : _a.includes(running)))
                     return running;
             }
+            // A chapter opened before its book is live follows the book, unless the
+            // chapter itself was built or chosen: on its own it reads "../book",
+            // which TeX finds neither from here nor from a Build.
+            if ((owner === undefined || owner === path) && path !== configuredRoot &&
+                (getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== path && isSubfile()) {
+                if (owner === undefined)
+                    return undefined;
+                const including = (_b = getDocumentsIncluding === null || getDocumentsIncluding === void 0 ? void 0 : getDocumentsIncluding(path)) !== null && _b !== void 0 ? _b : [];
+                const book = (_c = [configuredRoot, getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()].find((file) => file && including.includes(file))) !== null && _c !== void 0 ? _c : (including.length === 1 ? including[0] : null);
+                if (book)
+                    return book;
+            }
             if (owner && /\.tex$/i.test(owner))
                 return owner;
             if (isStandalone())
@@ -194,7 +210,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         }
         if (configuredRoot && (getRootSource === null || getRootSource === void 0 ? void 0 : getRootSource()) === "manual")
             return configuredRoot;
-        const lastBuilt = (_b = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _b !== void 0 ? _b : null;
+        const lastBuilt = (_d = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _d !== void 0 ? _d : null;
         return configuredRoot || (lastBuilt && /\.tex$/i.test(lastBuilt) ? lastBuilt : null) || (isTex ? path : null);
     };
     const bridge = window.tex64Tdom;
@@ -428,7 +444,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         const current = currentProjectSource();
         const model = ((_e = (_d = current === null || current === void 0 ? void 0 : (_c = current.editor).getModel) === null || _d === void 0 ? void 0 : _d.call(_c)) !== null && _e !== void 0 ? _e : null);
         const workspaceRoot = getWorkspaceRoot();
-        const rootFile = liveRootFor((_f = current === null || current === void 0 ? void 0 : current.path) !== null && _f !== void 0 ? _f : null, () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""));
+        const rootFile = liveRootFor((_f = current === null || current === void 0 ? void 0 : current.path) !== null && _f !== void 0 ? _f : null, () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""), () => Boolean(current) && isSubfileSource(readEditorText(current.editor)));
+        if (rootFile === undefined)
+            return null;
         if (workspaceRoot && rootFile) {
             return {
                 current,

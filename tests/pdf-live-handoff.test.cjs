@@ -206,8 +206,36 @@ test("an activation's handoff waits for a page a cold paper is still building, a
   // nothing more for the stall time: the nearest page, under a token of its own, revealed
   // (audit/scratch r7 points.mjs: the first edit's handoff had no clock, the cover stayed)
   assert.deepEqual(step(handoff, frame({ pageCount: 9, ready: true, painted: true }), opts(3 * stall)),
-    { done: true, goto: 9, positioned: false, stalled: true, reload: false });
+    { done: false, goto: 9, positioned: false, stalled: true, reload: false }, "sent there first");
   assert.equal(liveHandoffSyncFor(handoff, 9).viewportToken, "a:1@9");
+  assert.equal(step(handoff, frame({ pageCount: 9, page: 9, viewportToken: "a:1@9", ready: true, painted: true }), opts(3 * stall + 50)).done, true);
+});
+
+// A 435-page book: the engine took 30 s to open it, the point was let go
+// after 8 of them, and Live replaced the PDF with the reader's page white.
+test("a book that takes long to open keeps the reader's place, and is revealed only where that page has paper", () => {
+  const handoff = { sync: sync(207) };
+  const see = (fields, now) => { const f = frame(fields); return step(handoff, f, { now, presentable: presentableFor(f, null), authoritative: false }); };
+  for (let now = 0; now <= 30_000; now += 1000) assert.equal(see({ pageCount: 0 }, now).stalled, false, "still opening");
+  // the chapter's pages are in, the frame shows the Build's sheets at the top: painted, but not the reader's page
+  assert.deepEqual(see({ pageCount: 435, ready: true, painted: true }, 30_500),
+    { done: false, goto: 207, positioned: false, stalled: false, reload: false });
+  const there = { pageCount: 435, page: 207, viewportToken: "a:1", tokenSheetShown: true, tokenPointShown: true };
+  assert.equal(see(there, 30_600).done, false, "white: covered");
+  // nothing changes for the stall time: let go, and still covered while it is white
+  assert.equal(see(there, 30_600 + stall).done, false);
+  assert.equal(handoff.released, true);
+  assert.equal(see({ ...there, ready: true, painted: true }, 60_000).done, true);
+});
+
+test("a frame let go of that never goes to the page is taken where it is", () => {
+  const handoff = { sync: sync(28) };
+  const last = frame({ pageCount: 30, ready: true, painted: true });
+  const opts = (now) => ({ now, presentable: true, authoritative: false });
+  assert.equal(step(handoff, last, opts(0)).done, false);
+  assert.equal(step(handoff, last, opts(stall)).done, false);
+  assert.equal(step(handoff, last, opts(2 * stall - 1)).done, false);
+  assert.equal(step(handoff, last, opts(2 * stall)).done, true);
 });
 
 // audit/scratch r7 points.mjs: page 10 asked, the paper settled at 5 and the
