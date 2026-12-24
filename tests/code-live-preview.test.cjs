@@ -42,12 +42,12 @@ const createClock = () => {
   };
 };
 
-const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null } = {}) => {
+const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null, initialText = "initial" } = {}) => {
   const clock = createClock();
   const pdfCompiles = [], pdfPapers = [], commandChecks = [], errors = [];
   let unavailable = null, pdfError = null, pdfWarning = null;
   const pushes = [], edits = [], focuses = [], polls = new Map(), listeners = new Map();
-  let text = "initial", enabled = true, changeSettings, contentChanged, cursorChanged, engineExited;
+  let text = initialText, enabled = true, changeSettings, contentChanged, cursorChanged, engineExited;
   let limited = limitedAtStart, starts = 0, compileEngine = "lualatex", editAnswer = null;
   let startAnswer = failingStart, crashOnPush = false;
   const shown = [], status = { running: true, state: "ready", pageLimited: false };
@@ -289,6 +289,40 @@ test("a shared chapter and style keep the selected manuscript while an explicit 
   h.poll();
   await h.clock.advance(16);
   assert.equal(h.pushes.at(-1).payload.rootFile, main);
+});
+
+test("a chapter opened first follows its book, and waits for main to name it", async () => {
+  const book = "all.tex", chapter = "tex/one.tex";
+  const source = "% note\n\\documentclass[../all]{subfiles}\n\\begin{document}\nOne\n\\end{document}\n";
+  const open = async (over = {}) => {
+    let answered = false, built = null;
+    const h = await setup({ ready: false, initialPath: chapter, initialText: source, documentResolution: {
+      getRootFile: () => null,
+      getLastBuildTarget: () => built,
+      getDocumentFor: path => path === chapter && !answered ? undefined : path,
+      getDocumentsIncluding: path => path === chapter && answered ? [book] : [],
+      ...over,
+    } });
+    await h.clock.advance(400);
+    h.poll();
+    await h.clock.advance(400);
+    return { h, answer() { answered = true; }, build(path) { built = path; } };
+  };
+  const { h, answer, build } = await open();
+  assert.equal(h.pushes.length, 0, "nothing is sent before the answer");
+  answer();
+  h.poll();
+  await h.clock.advance(400);
+  assert.equal(h.pushes.at(-1).payload.rootFile, book);
+  assert.equal(h.pushes.at(-1).payload.activePath, chapter);
+  // the chapter built on its own is the document asked for
+  build(chapter);
+  h.poll();
+  await h.clock.advance(400);
+  assert.equal(h.pushes.at(-1).payload.rootFile, chapter);
+  // several books read it: none is guessed
+  const shared = await open({ getDocumentFor: path => path, getDocumentsIncluding: () => ["a.tex", "b.tex"] });
+  assert.equal(shared.h.pushes.at(-1).payload.rootFile, chapter);
 });
 
 test("switching the preview off sends nothing, and on again sends the latest text whole", async () => {

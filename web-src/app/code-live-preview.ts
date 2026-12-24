@@ -163,6 +163,10 @@ export const initCodeLivePreview = ({
     if (!body || body.index < documentClass.index) return false;
     return !/\\(?:begin\s*\{|part\b|chapter\b|(?:sub)*section\b|input\b|include\b)/.test(source.slice(0, documentClass.index));
   };
+  // A chapter of a book (subfiles): its class line names the book, and
+  // main names it both a document of its own and a part of that book.
+  const isSubfileSource = (text: string) =>
+    /^(?:[ \t]*(?:%[^\n]*)?\r?\n)*[ \t]*\\documentclass\s*\[[^\]]*\]\s*\{subfiles\}/.test(text.slice(0, STANDALONE_SCAN));
   // The answer for a file holds until an edit lands before the point that
   // decided it (the end of its \begin{document} line, or the end of the scan).
   const standaloneAnswers = new WeakMap<object, { value: boolean; decidedBy: number }>();
@@ -211,7 +215,8 @@ export const initCodeLivePreview = ({
       : editor.getValue?.() ?? "";
   };
 
-  const liveRootFor = (path: string | null, isStandalone: () => boolean) => {
+  // `undefined`: main has not said yet which document the file belongs to.
+  const liveRootFor = (path: string | null, isStandalone: () => boolean, isSubfile: () => boolean) => {
     const configuredRoot = getRootFile();
     const isTex = Boolean(path && path.toLowerCase().endsWith(".tex"));
     if (!isTex) {
@@ -237,6 +242,17 @@ export const initCodeLivePreview = ({
         if (owner === undefined) return running;
         if (getLastBuildTarget?.() !== path && path !== configuredRoot &&
             getDocumentsIncluding?.(path)?.includes(running)) return running;
+      }
+      // A chapter opened before its book is live follows the book, unless the
+      // chapter itself was built or chosen: on its own it reads "../book",
+      // which TeX finds neither from here nor from a Build.
+      if ((owner === undefined || owner === path) && path !== configuredRoot &&
+          getLastBuildTarget?.() !== path && isSubfile()) {
+        if (owner === undefined) return undefined;
+        const including = getDocumentsIncluding?.(path) ?? [];
+        const book = [configuredRoot, getLastBuildTarget?.()].find((file) => file && including.includes(file)) ??
+          (including.length === 1 ? including[0] : null);
+        if (book) return book;
       }
       if (owner && /\.tex$/i.test(owner)) return owner;
       if (isStandalone()) return path;
@@ -462,7 +478,9 @@ export const initCodeLivePreview = ({
     const model = (current?.editor.getModel?.() ?? null) as LiveTextModel | null;
     const workspaceRoot = getWorkspaceRoot();
     const rootFile = liveRootFor(current?.path ?? null,
-      () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""));
+      () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""),
+      () => Boolean(current) && isSubfileSource(readEditorText(current!.editor)));
+    if (rootFile === undefined) return null;
     if (workspaceRoot && rootFile) {
       return {
         current,
