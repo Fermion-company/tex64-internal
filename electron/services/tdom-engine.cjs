@@ -307,8 +307,13 @@ class TdomEngineService {
 
   // The paper a document starts on while its Live opens (tdom-opening-paper
   // firstPaper). TEX64_REOPEN_PAPER=saved: always the PDF beside the root.
-  firstPaper(rootPath) {
-    return firstPaper(this.workDir, rootPath, { preferSaved: process.env.TEX64_REOPEN_PAPER === "saved" });
+  // Past the page limit Live follows one chapter, and the paper it kept is
+  // that chapter alone, under page numbers of its own: such a document starts
+  // on its Build's PDF, whose sheets Live puts around the chapter.
+  async firstPaper(rootPath) {
+    const preferSaved = process.env.TEX64_REOPEN_PAPER === "saved" || !!await keptPaper(this.workDir, rootPath) &&
+      (await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf")))?.pages > this.pageLimit.limit;
+    return firstPaper(this.workDir, rootPath, { preferSaved });
   }
 
   // For the renderer: the kept paper's bytes when that is the one to show.

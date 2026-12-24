@@ -7,6 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { firstPaper, keptPaper, OpeningPaper } = require("../electron/services/tdom-opening-paper.cjs");
+const { TdomEngineService } = require("../electron/services/tdom-engine.cjs");
+const { LivePreviewPageLimit } = require("../electron/services/live-preview-page-limit.cjs");
 
 const digest = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
@@ -47,6 +49,27 @@ test("the kept paper is the first paper, unless the PDF beside the root is that 
   // never built, but kept
   fs.rmSync(path.join(f.project, "main.pdf"));
   assert.equal((await firstPaper(f.work, f.root)).shown, digest("built"));
+});
+
+test("a document past the page limit starts on its Build, not on the chapter Live kept", async t => {
+  const f = fixture(t);
+  const pdfPath = path.join(f.project, "main.pdf");
+  fs.writeFileSync(pdfPath, "built");
+  f.keep("chapter");
+  let pages = 201;
+  const service = new TdomEngineService({ pageLimit: new LivePreviewPageLimit({ limit: 200, countPages: async () => pages }) });
+  service.workDir = f.work;
+  const asked = { workspaceRoot: f.project, pdfPath: "main.pdf" };
+  assert.deepEqual(await service.keptFirstPaper(asked), { ok: true });
+  assert.equal((await service.firstPaper(f.root)).shown, digest("built"));
+  assert.equal(await service.keptSourceMap(pdfPath), null);
+  // a Build that brought it back under the limit
+  pages = 200;
+  fs.writeFileSync(pdfPath, "built again");
+  assert.equal((await service.keptFirstPaper(asked)).sha256, digest("chapter"));
+  // no Build paper: there is nothing to cut a chapter from
+  fs.rmSync(pdfPath);
+  assert.equal((await service.keptFirstPaper(asked)).sha256, digest("chapter"));
 });
 
 test("a paper that is not the one its name card describes is not shown", async t => {
