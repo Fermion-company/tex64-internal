@@ -320,6 +320,7 @@ test("a chapter opened first follows its book, and waits for main to name it", a
   await h.clock.advance(400);
   assert.equal(h.pushes.at(-1).payload.rootFile, book);
   assert.equal(h.pushes.at(-1).payload.activePath, chapter);
+  assert.equal(typeof h.pushes.at(-1).payload.activeOffset, "number", "where the caret stands in it");
   // the chapter built on its own is the document asked for
   build(chapter);
   h.poll();

@@ -489,6 +489,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     // Everything a full push or a whole-document compile sends: the root plus
     // every dirty buffer (clean files come from the project on disk).
     const currentSnapshot = () => {
+        var _a, _b;
         const session = currentSession();
         if (!session)
             return null;
@@ -513,6 +514,8 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                     buffers: [...buffers].map(([path, text]) => ({ path, text })),
                     // the file in front: of a document past the Live length, its chapter is the one kept live
                     activePath: current === null || current === void 0 ? void 0 : current.path,
+                    // (and the caret in it: that page of the chapter is laid out first)
+                    activeOffset: (_b = cursorOffset((_a = current === null || current === void 0 ? void 0 : current.editor) !== null && _a !== void 0 ? _a : null)) !== null && _b !== void 0 ? _b : undefined,
                     clientEditAtEpochMs: latestInputAtEpochMs || undefined,
                 },
             };

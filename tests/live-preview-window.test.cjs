@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const {
@@ -341,6 +342,57 @@ test("past the limit the engine is given the chapter in front, and keeps it whil
     assert.equal(opened.length, 1, "same chapter, same buffers: nothing to send");
     service.stop();
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("past the limit the engine is told where the reader is in the chapter", async () => {
+  const dir = project();
+  const posts = [];
+  const engine = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (part) => { body += part; });
+    request.on("end", () => {
+      posts.push([request.url, JSON.parse(body || "{}")]);
+      const answer = () => response.end(JSON.stringify({ ok: true, report: { srcRev: 1 }, srcRev: 1, minSrcRev: posts.length }));
+      if (request.url === "/open") Promise.resolve(engine.opening?.()).then(answer);
+      else answer();
+    });
+  });
+  await new Promise((resolve) => engine.listen(0, "127.0.0.1", resolve));
+  try {
+    fs.writeFileSync(path.join(dir, "book.pdf"), "%PDF-1.5 stand-in");
+    const at = (name) => path.join(dir, "tex", `${name}.tex`);
+    const { service } = windowedService(dir, { plan: (request) => {
+      const unitPath = [request.activePath].flat().find((file) => file !== path.join(dir, "book.tex")) ?? at("one");
+      return { unitPath, rootText: request.rootText, overlays: new Map(["one", "two", "three"].map(at).filter((file) => file !== unitPath).map((file) => [file, ""])) };
+    } });
+    delete service.openAfterBuildLease;
+    delete service.dispatchStream;
+    service.start = async () => { Object.assign(service, { state: "ready", proc: { exitCode: null, killed: false, kill() {} }, port: engine.address().port }); };
+    const push = (activePath, sync, extra = {}) => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath, sync, buffers: [], ...extra });
+    // the caret moves on, and something is typed, while the engine opens it
+    engine.opening = async () => {
+      await service.focus({ filePath: "tex/two.tex", offset: 9 });
+      void service.edit({ sync: 1, edits: [{ path: "tex/two.tex", changes: [{ offset: 11, length: 0, text: "x" }] }] });
+      while (posts.length < 3) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    assert.equal((await push("tex/two.tex", 1, { activeOffset: 5 })).ok, true);
+    assert.deepEqual(posts[0][1].reader, { filePath: at("two"), offset: 5 });
+    assert.deepEqual(posts.slice(1, 3), [["/reader", { filePath: at("two"), offset: 9 }], ["/reader", { filePath: at("two"), offset: 11 }]]);
+    service.stop();
+
+    // the book's own file in front: the head of the chapter that is shown
+    posts.length = 0;
+    engine.opening = null;
+    const other = windowedService(dir, { plan: () => ({ unitPath: at("one"), rootText: "", overlays: new Map([[at("two"), ""]]) }) }).service;
+    delete other.openAfterBuildLease;
+    other.start = async () => { Object.assign(other, { state: "ready", proc: { exitCode: null, killed: false, kill() {} }, port: engine.address().port }); };
+    await other.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "book.tex", activeOffset: 40, sync: 1, buffers: [] });
+    assert.deepEqual(posts.find(([url]) => url === "/open")[1].reader, { filePath: at("one"), offset: 0 });
+    other.stop();
+  } finally {
+    engine.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

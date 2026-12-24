@@ -401,6 +401,7 @@ export type TdomBridge = {
     rootFile?: string;
     buffers?: Array<{ path: string; text: string }>;
     activePath?: string;
+    activeOffset?: number;
     clientEditAtEpochMs?: number;
   }) => Promise<{ ok: boolean; url?: string; srcRev?: number; error?: string; limited?: boolean; pending?: boolean; pages?: number; windowed?: boolean }>;
   inFront?: (payload: { sync: number; activePath: string }) => Promise<void>;

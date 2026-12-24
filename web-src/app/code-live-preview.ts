@@ -543,6 +543,8 @@ export const initCodeLivePreview = ({
           buffers: [...buffers].map(([path, text]) => ({ path, text })),
           // the file in front: of a document past the Live length, its chapter is the one kept live
           activePath: current?.path,
+          // (and the caret in it: that page of the chapter is laid out first)
+          activeOffset: cursorOffset(current?.editor ?? null) ?? undefined,
           clientEditAtEpochMs: latestInputAtEpochMs || undefined,
         },
       };
