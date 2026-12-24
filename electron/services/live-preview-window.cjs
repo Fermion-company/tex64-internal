@@ -400,6 +400,28 @@ class LivePreviewWindow {
     } catch { return null; }
   }
 
+  // The chapter Live was last on, kept per root: a book opened again with its
+  // root in front starts there, not in its first chapter. A file of its own:
+  // the saved state is hundreds of kilobytes, and rewritten per Build only.
+  unitFile(projectRoot, rootPath) {
+    return this.cacheFile(projectRoot, rootPath).replace(/\.json$/, ".chapter");
+  }
+
+  loadUnit(projectRoot, rootPath) {
+    try {
+      const file = fs.readFileSync(this.unitFile(projectRoot, rootPath), "utf8").trim();
+      return file ? path.resolve(path.dirname(rootPath), file) : null;
+    } catch { return null; }
+  }
+
+  saveUnit(projectRoot, rootPath, unitPath) {
+    try {
+      const file = this.unitFile(projectRoot, rootPath);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${path.relative(path.dirname(rootPath), unitPath)}\n`);
+    } catch { /* the next session starts in the first chapter */ }
+  }
+
   // The Build's labels beside the saved state, written once per Build paper.
   labelsFile(projectRoot, rootPath, state) {
     if (state.labelsFor === state.paperKey) return state.labelsPath;
@@ -481,6 +503,7 @@ class LivePreviewWindow {
    * How to keep Live for a document past the limit.
    * @returns null when it cannot be windowed, { pending: true } while its
    * state is being read, or { overlays, unitPath } for the engine.
+   * activePath: the file in front, or files in the order to ask for.
    */
   async plan({ rootPath, rootText, projectRoot, activePath = null, paper, mayProbe = true }) {
     if (!rootPath || !projectRoot || typeof rootText !== "string" || !paper?.pages) return null;
@@ -493,7 +516,9 @@ class LivePreviewWindow {
     const paperKey = `${paper.mtimeMs}:${paper.size}:${paper.pages}:${auxStat.mtimeMs}`;
     let state = this.states.get(rootPath);
     if (!state) {
-      state = { paperKey: null, seeds: null, sheets: null, probing: null, abort: null, unitPath: null };
+      state = { paperKey: null, seeds: null, sheets: null, probing: null, abort: null,
+        unitPath: this.loadUnit(projectRoot, rootPath) };
+      state.savedUnit = state.unitPath;
       this.states.set(rootPath, state);
     }
     if (state.paperKey !== paperKey && !state.probing) {
@@ -510,7 +535,10 @@ class LivePreviewWindow {
     // A newer Build's state is still being read: the chapter keeps the
     // numbers of the Build before it until then.
     if (!state.seeds) return state.probing || state.paperKey !== paperKey ? { pending: true } : null;
-    let index = activePath ? unitIndexOf(path.resolve(activePath), units, this.readText, path.dirname(rootPath)) : -1;
+    let index = -1;
+    for (const file of [activePath].flat()) {
+      if (index < 0 && file) index = unitIndexOf(path.resolve(file), units, this.readText, path.dirname(rootPath));
+    }
     if (index < 0) index = units.findIndex((unit) => unit.filePath === state.unitPath);
     if (index < 0) index = 0;
     // Asked on every keystroke: the same chapter of the same root with the
@@ -523,6 +551,10 @@ class LivePreviewWindow {
     if (!overlays) return state.probing ? { pending: true } : null;
     state.made = { rootText, index, seeds: state.seeds, overlays };
     state.unitPath = units[index].filePath;
+    if (state.savedUnit !== state.unitPath) {
+      state.savedUnit = state.unitPath;
+      this.saveUnit(projectRoot, rootPath, state.unitPath);
+    }
     // the Build paper's sheets around the chapter, while the state in hand is that paper's
     const outer = state.paperKey === paperKey ? outerSheets({ units, index, seeds: state.seeds, paper, rootPath }) : null;
     return { overlays, rootText: windowRootText(rootText), unitPath: state.unitPath, pending: Boolean(state.probing),

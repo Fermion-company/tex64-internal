@@ -347,8 +347,19 @@ class TdomEngineService {
     const paper = await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf"));
     this.assertLifecycle(generation);
     if (!paper || paper.pages <= this.pageLimit.limit) return null;
-    const activePath = typeof payload.activePath === "string" && payload.activePath
-      ? path.resolve(snapshot.projectRoot, payload.activePath) : null;
+    // The chapter in front now, which a push still waiting in the queue may
+    // have named: opening a book in the chapter the user has left costs the
+    // whole start of the chapter they are in. That push brings the texts.
+    const inFront = this.fileInFront(snapshot, payload);
+    const files = [...new Set([inFront, payload.activePath]
+      .filter((file) => typeof file === "string" && file)
+      .map((file) => path.resolve(snapshot.projectRoot, file)))];
+    const activePath = files.length > 1 ? files : files[0] ?? null;
+    // (asked again when it changed before the open: from the push's own texts)
+    snapshot.own ??= { source: snapshot.source, overlays: new Map(snapshot.overlays) };
+    snapshot.source = snapshot.own.source;
+    snapshot.overlays = new Map(snapshot.own.overlays);
+    snapshot.windowedFor = inFront;
     this.probeRoot = rootPath;
     const plan = await this.liveWindow.plan({
       rootPath, rootText: snapshot.source, projectRoot: snapshot.projectRoot, activePath, paper,
@@ -360,6 +371,10 @@ class TdomEngineService {
       if (typeof plan.rootText === "string") snapshot.source = plan.rootText;
     }
     return plan;
+  }
+
+  fileInFront(snapshot, payload) {
+    return this.inFront?.sessionKey === snapshot.sessionKey ? this.inFront.path : payload.activePath;
   }
 
   // The document's length is only known to the engine when no Build has left
@@ -1267,6 +1282,7 @@ class TdomEngineService {
     this.syncId = payload.sync;
     this.streamOps += 1;
     const normalizedPath = snapshot.filePath;
+    this.inFront = { sessionKey: snapshot.sessionKey, path: payload.activePath };
     const requiresOpen = this.needsOpen(snapshot);
     this.openingPaper?.invalidate();
     this.openingPaper = null;
@@ -1307,7 +1323,7 @@ class TdomEngineService {
       snapshot.paper?.prepare(first?.shown);
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
-      const window = windowed ? await this.applyLiveWindow(snapshot, payload, generation) : null;
+      let window = windowed ? await this.applyLiveWindow(snapshot, payload, generation) : null;
       this.assertLifecycle(generation);
       if (windowed && !window?.overlays) {
         if (this.proc || this.state !== "stopped") this.stop({ keepLiveWindow: true });
@@ -1316,9 +1332,12 @@ class TdomEngineService {
           ...(window?.pending ? { pending: true } : {}) };
       }
       if (window) snapshot.paper?.stop();
-      this.windowedPath = window ? normalizedPath : null;
-      this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
-      this.windowOuter = window?.outer ?? null;
+      const showWindow = () => {
+        this.windowedPath = window ? normalizedPath : null;
+        this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
+        this.windowOuter = window?.outer ?? null;
+      };
+      showWindow();
       this.pageLimited = false;
       const requiresOpenNow = this.needsOpen(snapshot);
       // A Build completed while Realtime was off. On the first later open,
@@ -1398,6 +1417,17 @@ class TdomEngineService {
         else acceptedSrcRev = synced.srcRev;
       }
       if (!synced?.ok) {
+        // The engine took a while to start: another chapter may be in front.
+        if (window && this.fileInFront(snapshot, payload) !== snapshot.windowedFor) {
+          const now = await this.applyLiveWindow(snapshot, payload, generation);
+          this.assertLifecycle(generation);
+          if (now?.overlays) window = now;
+          else {
+            snapshot.source = window.rootText ?? snapshot.source;
+            for (const [filePath, text] of window.overlays) snapshot.overlays.set(filePath, text);
+          }
+          showWindow();
+        }
         // /open may bootstrap a full document. Incremental /edit below stays
         // live during Build; the engine lease suppresses only its heavy
         // canonical fallback work.

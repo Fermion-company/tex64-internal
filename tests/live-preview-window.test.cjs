@@ -165,6 +165,67 @@ test("a long book is probed once per Build paper, then windows follow the file b
   }
 });
 
+test("a book opened again with its root in front starts in the chapter it was left in", async () => {
+  const dir = project();
+  try {
+    const rootPath = path.join(dir, "book.tex");
+    const ask = (window, activePath) => window.plan({ rootPath, rootText: fs.readFileSync(rootPath, "utf8"), projectRoot: dir,
+      activePath, paper: { pages: 250, mtimeMs: 1, size: 10 } });
+    const chapter = (name) => path.join(dir, "tex", `${name}.tex`);
+    const first = new LivePreviewWindow({ runProbe: async () => RECORD });
+    await ask(first, rootPath);
+    await first.states.get(rootPath).probing;
+    assert.equal((await ask(first, rootPath)).unitPath, chapter("one"), "never opened before");
+    await ask(first, chapter("three"));
+    await ask(first, chapter("two"));
+    first.stop();
+    const session = () => new LivePreviewWindow({ runProbe: () => { throw new Error("not probed again"); } });
+    assert.equal((await ask(session(), rootPath)).unitPath, chapter("two"));
+    assert.equal((await ask(session(), [rootPath, chapter("three")])).unitPath, chapter("three"), "the first that is in a chapter");
+    fs.writeFileSync(rootPath, "\\documentclass{book}\n\\begin{document}\n\\input{tex/one}\n\\input{tex/three}\n\\end{document}\n");
+    const without = session();
+    without.saveUnit(dir, rootPath, chapter("two"));
+    assert.equal((await ask(without, rootPath)).unitPath, chapter("one"), "that chapter is gone");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a chapter clicked while the engine starts is the one the book is opened in", async () => {
+  const dir = project();
+  try {
+    fs.writeFileSync(path.join(dir, "book.pdf"), "%PDF-1.5 stand-in");
+    const at = (name) => path.join(dir, "tex", `${name}.tex`);
+    const { service, opened, edits } = windowedService(dir, { plan: (request) => {
+      const unitPath = [request.activePath].flat().find((file) => file !== path.join(dir, "book.tex")) ?? at("one");
+      return { unitPath, rootText: request.rootText, overlays: new Map(["one", "two", "three"].map(at).filter((file) => file !== unitPath).map((file) => [file, ""])) };
+    } });
+    const start = service.start;
+    let started;
+    let starting;
+    const reached = new Promise((resolve) => { starting = resolve; });
+    service.start = async () => {
+      if (!started) { started = new Promise((resolve) => { service.go = resolve; }); starting(); await started; }
+      return start();
+    };
+    const push = (activePath, sync) => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath, sync,
+      buffers: [{ path: "tex/two.tex", text: "\\chapter{two} edited\n" }] });
+    const first = push("book.tex", 1);
+    await reached;
+    const second = push("tex/two.tex", 2);
+    service.go();
+    await first;
+    assert.deepEqual([...opened[0].overlays].sort(), [[at("one"), ""], [at("three"), ""], [at("two"), "\\chapter{two} edited\n"]]);
+    assert.deepEqual([...service.windowHollow].sort(), [at("one"), at("three")]);
+    await second;
+    assert.equal(opened.length, 1);
+    assert.deepEqual(edits.at(-1).edits.slice(1).map((edit) => edit.file).sort(), [at("one"), at("three"), at("two")]);
+    service.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a moved project keeps its saved state, and drops one written with the old folder's paths", async () => {
   const dir = project();
   const moved = `${dir}-moved`;
