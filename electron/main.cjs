@@ -16,6 +16,8 @@ const {
   nativeTheme,
   utilityProcess,
 } = require("electron");
+// Before anything below can log.
+require("./services/log-output.cjs").ignoreClosedLogOutput();
 const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");

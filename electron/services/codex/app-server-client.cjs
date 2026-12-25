@@ -70,6 +70,11 @@ class CodexAppServerClient extends EventEmitter {
       if (this.stderrTail.length > 50) this.stderrTail.shift();
       this.emit('stderr', text);
     });
+    // A message still on its way when the server stops fails here, not in
+    // _write()'s try. 'exit' rejects whatever was waiting for an answer.
+    this.child.stdin.on('error', (err) => {
+      this.emit('stderr', `stdin write failed: ${err.message}`);
+    });
     this.child.on('error', (err) => {
       this._failAllPending(new Error(`codex app-server spawn error: ${err.message}`));
       this._closed = true;

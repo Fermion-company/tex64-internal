@@ -1,4 +1,4 @@
-import { getTabConfig, type TabKey } from "./config.js";
+import { getTabLabel, type TabKey } from "./config.js";
 import type { AppContext } from "./context.js";
 import type { ContextMenuApi, ContextMenuItem } from "./context-menu.js";
 
@@ -196,12 +196,11 @@ export const initSidebarVisibility = (
 
   const buildSidebarContextMenuItems = (): ContextMenuItem[] =>
     primaryTabOrder.map((key) => {
-      const tabConfig = getTabConfig();
       const visible = sidebarVisibleTabs.has(key);
       const canHide = sidebarVisibleTabs.size > 1;
       return {
         type: "action",
-        label: `${visible ? "✓ " : ""}${tabConfig[key].label}`,
+        label: `${visible ? "✓ " : ""}${getTabLabel(key)}`,
         enabled: visible ? canHide : true,
         action: () => toggleSidebarTabVisibility(key),
       };

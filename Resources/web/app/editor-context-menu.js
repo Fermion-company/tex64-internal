@@ -6,12 +6,15 @@
 // Occurrences, Command Palette and any other Monaco item) keeps its shortcut
 // and its place in the command palette (F1). If Monaco's internals ever differ,
 // the stock menu shows unchanged.
+import { aiText } from "./ai-i18n.js";
 import { uiText } from "./i18n.js";
 const SEPARATOR_ID = "vs.actions.separator";
 // Actions added with editor.addAction carry the editor's id in front of their own.
 const EDITOR_ACTION_PREFIX = /^vs\.editor\.ICodeEditor:\d+:/;
-// Monaco's own items that stay, in the UI language.
-const BUILTIN_LABELS = {
+// Every item that stays, named each time the menu opens: the UI language can
+// change while the editor is up, and an action keeps the label it was added
+// with. An id ending in "." stands for one item per editor group.
+const LABELS = {
     "editor.action.revealDefinition": () => uiText("Go to Definition", "定義へ移動"),
     "editor.action.goToReferences": () => uiText("Go to References", "参照を検索"),
     "editor.action.rename": () => uiText("Rename Symbol", "名前を変更"),
@@ -20,7 +23,24 @@ const BUILTIN_LABELS = {
     "editor.action.clipboardCutAction": () => uiText("Cut", "切り取り"),
     "editor.action.clipboardCopyAction": () => uiText("Copy", "コピー"),
     "editor.action.clipboardPasteAction": () => uiText("Paste", "貼り付け"),
+    "tex64.wrap.textbf": () => uiText("Bold", "太字"),
+    "tex64.wrap.textit": () => uiText("Italic", "斜体"),
+    "tex64.wrap.emph": () => uiText("Emphasize", "強調"),
+    "tex64.wrap.texttt": () => uiText("Monospace", "等幅"),
+    "tex64.zotero.insert": () => uiText("Insert citation…", "引用を挿入…"),
+    "tex64.snippets": () => uiText("Snippets…", "スニペット…"),
+    "tex64.comments.add.": () => uiText("Add comment", "コメントを追加"),
+    "tex64.comments.edit.": () => uiText("Edit comment", "コメントを編集"),
+    "tex64.comments.reply.": () => uiText("Reply to comment", "コメントに返信"),
+    "tex64.comments.resolve.": () => uiText("Resolve comment", "コメントを解決"),
+    "tex64.comments.reopen.": () => uiText("Reopen comment", "コメントを再開"),
+    "tex64.comments.delete.": () => uiText("Delete comment", "コメントを削除"),
+    "tex64.spell.addWordToDictionary": () => uiText("Add to dictionary", "辞書に追加"),
+    "tex64.ai-edit-selection": () => aiText("ask_axiom"),
+    "tex64.voice-edit": () => uiText("Ask Axiom by voice", "Axiomに声で聞く"),
+    "tex64.pro-canvas-edit": () => uiText("Edit in canvas", "キャンバスで編集"),
 };
+const labelOf = (id) => { var _a, _b; return (_b = ((_a = LABELS[id]) !== null && _a !== void 0 ? _a : LABELS[id.replace(/[^.]+$/, "")])) === null || _b === void 0 ? void 0 : _b(); };
 const TEXT_STYLE = "text-style";
 const TEXT_STYLE_ITEMS = ["tex64.wrap.textbf", "tex64.wrap.textit", "tex64.wrap.emph", "tex64.wrap.texttt"];
 // Top to bottom, a rule between groups. An id ending in "." takes every item
@@ -95,11 +115,10 @@ export const installEditorContextMenu = (editor, options = {}) => {
         const take = (key) => {
             const ids = key.endsWith(".") ? [...byId.keys()].filter((id) => id.startsWith(key)) : byId.has(key) ? [key] : [];
             return ids.filter((id) => !used.has(id)).map((id) => {
+                var _a;
                 used.add(id);
                 const action = byId.get(id);
-                const label = BUILTIN_LABELS[id];
-                if (label)
-                    action.label = label();
+                action.label = (_a = labelOf(id)) !== null && _a !== void 0 ? _a : action.label;
                 return action;
             });
         };
