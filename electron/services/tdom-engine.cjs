@@ -382,7 +382,23 @@ class TdomEngineService {
   moveInFront({ sync, activePath } = {}) {
     if (this.inFront && sync === this.syncId && typeof activePath === "string") {
       Object.assign(this.inFront, { path: activePath, offset: 0 });
+      this.leaveChapter();
     }
+  }
+
+  // The engine is opening one chapter and a file of another came to the
+  // front: it need not lay the first one out as far as the reader's page
+  // (3.5 s for one of two pages) before it hears of the other.
+  leaveChapter() {
+    const { snapshot } = this.inFlightOpen ?? {};
+    const { sessionKey, path: file } = this.inFront ?? {};
+    if (!snapshot?.reader || sessionKey !== snapshot.sessionKey || typeof file !== "string" || !file) return false;
+    if (snapshot.left) return true;
+    const chapter = this.liveWindow.chapterOf?.(snapshot.filePath, path.resolve(snapshot.projectRoot, file));
+    if (!chapter || chapter === snapshot.reader) return false;
+    snapshot.left = true;
+    requestJson(`${this.url}/reader`, { method: "POST", body: { leave: true }, timeoutMs: 2_000 }).catch(() => {});
+    return true;
   }
 
   // Where the reader is in the chapter Live is about to show (its file:
@@ -402,6 +418,7 @@ class TdomEngineService {
     const { snapshot } = this.inFlightOpen ?? {};
     if (!this.inFront || typeof file !== "string" || !file || !(Number(offset) >= 0)) return;
     Object.assign(this.inFront, { path: file, offset: Number(offset) });
+    if (this.leaveChapter()) return;
     const reader = snapshot ? this.readerPlace(snapshot) : null;
     if (reader) requestJson(`${this.url}/reader`, { method: "POST", body: reader, timeoutMs: 2_000 }).catch(() => {});
   }
@@ -1318,6 +1335,7 @@ class TdomEngineService {
     this.streamOps += 1;
     const normalizedPath = snapshot.filePath;
     this.inFront = { sessionKey: snapshot.sessionKey, path: payload.activePath, offset: payload.activeOffset };
+    this.leaveChapter();
     const requiresOpen = this.needsOpen(snapshot);
     this.openingPaper?.invalidate();
     this.openingPaper = null;

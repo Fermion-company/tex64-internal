@@ -565,6 +565,13 @@ class LivePreviewWindow {
       outer: outer && { ...outer, chapter: path.relative(path.dirname(rootPath), state.unitPath).split(path.sep).join("/") } };
   }
 
+  /** The chapter `filePath` belongs to as the root last planned reads them; null: none. */
+  chapterOf(rootPath, filePath) {
+    const made = this.states.get(rootPath)?.made;
+    const units = made ? rootUnits(rootPath, made.rootText) : [];
+    return units[unitIndexOf(filePath, units, this.readText, path.dirname(rootPath))]?.filePath ?? null;
+  }
+
   stop() {
     this.generation += 1;
     for (const state of this.states.values()) state.abort?.abort();

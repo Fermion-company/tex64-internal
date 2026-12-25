@@ -382,6 +382,22 @@ test("past the limit the engine is told where the reader is in the chapter", asy
     assert.deepEqual(posts.slice(1, 3), [["/reader", { filePath: at("two"), offset: 9 }], ["/reader", { filePath: at("two"), offset: 11 }]]);
     service.stop();
 
+    // another chapter comes to the front meanwhile: the engine hears of it once,
+    // and nothing of a file that is no chapter's
+    posts.length = 0;
+    const left = windowedService(dir, { plan: (request) => ({ unitPath: at("two"), rootText: request.rootText, overlays: new Map([[at("one"), ""]]) }) }).service;
+    left.liveWindow.chapterOf = (_root, file) => [at("one"), at("two"), at("three")].find((unit) => unit === file) ?? null;
+    delete left.openAfterBuildLease;
+    left.start = async () => { Object.assign(left, { state: "ready", proc: { exitCode: null, killed: false, kill() {} }, port: engine.address().port }); };
+    engine.opening = async () => {
+      for (const file of ["book.tex", "tex/two.tex", "tex/three.tex", "tex/one.tex"]) left.moveInFront({ sync: 1, activePath: file });
+      while (posts.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    };
+    await left.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two.tex", activeOffset: 5, sync: 1, buffers: [] });
+    assert.deepEqual(posts.filter(([url]) => url === "/reader"), [["/reader", { leave: true }]]);
+    left.stop();
+
     // the book's own file in front: the head of the chapter that is shown
     posts.length = 0;
     engine.opening = null;
