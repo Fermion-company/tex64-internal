@@ -381,14 +381,14 @@ export const STRINGS = {
     'tooltip.undo': 'Deshacer',
     'menu.insert matrix': 'Añadir Matriz',
     'menu.borders': 'Delimitadores de Matriz',
-    'menu.array.add row above': 'Añadir Línea Antes',
-    'menu.array.add row below': 'Añadir Línea Después',
-    'menu.array.add column after': 'Añadir Columna Después',
-    'menu.array.add column before': 'Añadir Columna Antes',
-    'menu.array.delete row': 'Borrar Línea',
-    'menu.array.delete rows': 'Borrar Líneas Seleccionadas',
-    'menu.array.delete column': 'Borrar Columna',
-    'menu.array.delete columns': 'Borrar Columnas Seleccionadas',
+    'menu.array.add row above': 'Añadir fila arriba',
+    'menu.array.add row below': 'Añadir fila abajo',
+    'menu.array.add column after': 'Añadir columna a la derecha',
+    'menu.array.add column before': 'Añadir columna a la izquierda',
+    'menu.array.delete row': 'Eliminar fila',
+    'menu.array.delete rows': 'Eliminar las filas seleccionadas',
+    'menu.array.delete column': 'Eliminar columna',
+    'menu.array.delete columns': 'Eliminar las columnas seleccionadas',
 
     'menu.mode': 'Modo',
     'menu.mode-math': 'Matemáticas',
@@ -1256,7 +1256,8 @@ export const STRINGS = {
 
     'tooltip.row-by-col': '%@ × %@',
 
-    'menu.font-style': '字体样式',
+    // As in Japanese, TeX64 hides these two by their English label (blocks/mathlive.ts).
+    'menu.font-style': 'Font style',
     'menu.accent': '重音',
     'menu.decoration': '装饰',
     'menu.color': '颜Color',
@@ -1272,7 +1273,7 @@ export const STRINGS = {
     'menu.copy-as-ascii-math': '复制为 ASCII Math',
     'menu.copy-as-mathml': '复制为 MathML',
     'menu.paste': '粘贴',
-    'menu.select-all': '全选',
+    'menu.select-all': 'Select all',
 
     // Colors (accessible labels in color swatches)
     'color.red': '红Color',

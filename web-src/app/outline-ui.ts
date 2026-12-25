@@ -218,6 +218,7 @@ export const initOutlineUi = (context: AppContext, deps: OutlineDeps): OutlineUi
 
       const title = document.createElement("div");
       title.textContent = `${prefix}${entry.title}`;
+      title.setAttribute("data-no-i18n", "");
 
       item.append(title);
       if (options.showLocation) {

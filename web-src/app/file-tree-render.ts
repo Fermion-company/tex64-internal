@@ -67,6 +67,8 @@ export const createFileTreeRenderer = ({
         details.open = actions.getInitialFolderOpenState(node.path, depth);
         const summary = document.createElement("summary");
         summary.textContent = node.name;
+        // A name on disk, never UI text: a folder called "Files" stays "Files".
+        summary.setAttribute("data-no-i18n", "");
         summary.draggable = true;
         summary.classList.toggle("is-open", details.open);
         if (selection.kind === "dir" && selection.path === node.path) {
@@ -143,6 +145,7 @@ export const createFileTreeRenderer = ({
         button.type = "button";
         button.className = "file-item";
         button.textContent = node.name;
+        button.setAttribute("data-no-i18n", "");
         button.dataset.path = node.path;
         button.draggable = true;
         if (dirtyPaths.has(node.path)) {

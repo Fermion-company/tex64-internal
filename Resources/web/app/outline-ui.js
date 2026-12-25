@@ -162,6 +162,7 @@ export const initOutlineUi = (context, deps) => {
             item.style.paddingLeft = `${8 + depth * 12}px`;
             const title = document.createElement("div");
             title.textContent = `${prefix}${entry.title}`;
+            title.setAttribute("data-no-i18n", "");
             item.append(title);
             if (options.showLocation) {
                 const meta = document.createElement("span");

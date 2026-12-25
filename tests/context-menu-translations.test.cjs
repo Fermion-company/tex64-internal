@@ -52,6 +52,9 @@ const uiTextCalls = (node, found = []) => {
   return found;
 };
 
+// "tex64.snippets", or "tex64.comments.add." for `tex64.comments.add.${…}`.
+const idOf = (node) => (!node ? null : ts.isTemplateExpression(node) ? node.head.text : ts.isStringLiteralLike(node) ? node.text : null);
+
 // A menu item is an object with a label and one of: type "action" (our own
 // menu), contextMenuGroupId (the editor's), onMenuSelect (the math input's).
 const menuLabels = () => {
@@ -64,10 +67,13 @@ const menuLabels = () => {
         const label = property("label");
         const type = property("type")?.initializer?.getText() ?? "";
         if (label && (/^"action"/.test(type) || property("contextMenuGroupId") || property("onMenuSelect"))) {
+          // `label: …`, `get label() {…}`, or the bare `label` of a parameter.
+          const value = label.initializer ?? (ts.isShorthandPropertyAssignment(label) ? null : label);
           items.push({
             file,
-            text: (label.initializer ?? label.name).getText(),
-            calls: label.initializer ? uiTextCalls(label.initializer) : [],
+            id: idOf(property("id")?.initializer),
+            text: (value ?? label.name).getText(),
+            calls: value ? uiTextCalls(value) : [],
           });
         }
       }
@@ -78,26 +84,55 @@ const menuLabels = () => {
   return items;
 };
 
-// Labels that are not a uiText() literal at the item itself.
-const OTHER_LABELS = {
-  path: "a file's own path (the Build target menu)",
-  label: "passed in by addWrap: the Text Style items, listed below",
-  "revealInFileManagerLabel()": "tests/file-manager-label.test.cjs",
-  'aiText("ask_axiom")': "checked below",
-  "`${visible ? \"✓ \" : \"\"}${getTabLabel(key)}`": "checked below",
+// Labels that are not a uiText() literal at the item itself, where they are.
+const OTHER_LABELS = new Set([
+  // A file's own path: the Build target menu.
+  "web-src/app/build-ops-ui.ts: path",
+  // Passed in by addWrap: the Text Style items (read from its calls below).
+  "web-src/app/editor-ergonomics.ts: label",
+  // tests/file-manager-label.test.cjs
+  "web-src/app/file-tree-ui.ts: revealInFileManagerLabel()",
+  // Checked below.
+  "web-src/app/monaco-setup.ts: aiText(\"ask_axiom\")",
+  "web-src/app/sidebar-ui.ts: `${visible ? \"✓ \" : \"\"}${getTabLabel(key)}`",
+]);
+
+// addWrap(id, uiText(…), …) in editor-ergonomics.ts: the Text Style items.
+const textStyles = () => {
+  const found = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && node.expression.getText() === "addWrap") {
+      found.push({ id: idOf(node.arguments[0]), calls: uiTextCalls(node.arguments[1]) });
+    }
+    node.forEachChild(visit);
+  };
+  visit(ts.createSourceFile("e.ts", read("web-src/app/editor-ergonomics.ts"), ts.ScriptTarget.Latest, true));
+  return found;
 };
-const TEXT_STYLES = [["Bold", "太字"], ["Italic", "斜体"], ["Emphasize", "強調"], ["Monospace", "等幅"]];
+
+// The names editor-context-menu.ts gives when the menu opens, by action id.
+const menuNames = () => {
+  const names = {};
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText() === "LABELS") {
+      for (const entry of node.initializer.properties) names[entry.name.text] = entry.initializer;
+    }
+    node.forEachChild(visit);
+  };
+  visit(ts.createSourceFile("m.ts", read("web-src/app/editor-context-menu.ts"), ts.ScriptTarget.Latest, true));
+  return names;
+};
 
 test("every item of our right-click menus is translated in every UI language", (t) => {
   const i18n = loadI18n();
   t.after(() => i18n.setUiLocale("en"));
   const items = menuLabels();
-  const unknown = items.filter((item) => !item.calls.length && !(item.text in OTHER_LABELS));
+  const unknown = items.filter((item) => !item.calls.length && !OTHER_LABELS.has(`${item.file}: ${item.text}`));
   assert.deepEqual(unknown.map((item) => `${item.file}: ${item.text}`), [], "labels that go through no translation");
   const editorItems = uiTextCalls(ts.createSourceFile("menu.ts", read("web-src/app/editor-context-menu.ts"), ts.ScriptTarget.Latest, true));
-  const labels = [...items.flatMap((item) => item.calls), ...editorItems, ...TEXT_STYLES];
+  const labels = [...items.flatMap((item) => item.calls), ...editorItems, ...textStyles().flatMap((item) => item.calls)];
   // The scan really reaches each menu.
-  for (const known of ["Copy relative path", "Snippets…", "Resolve comment", "Symbol keyboard", "Text Style"]) {
+  for (const known of ["Copy relative path", "New file…", "New folder…", "Bold", "Snippets…", "Resolve comment", "Symbol keyboard", "Text Style"]) {
     assert.ok(labels.some(([english]) => english === known), `${known} was not found in the source`);
   }
   const missing = [];
@@ -109,6 +144,19 @@ test("every item of our right-click menus is translated in every UI language", (
     }
   }
   assert.deepEqual([...new Set(missing)], []);
+});
+
+test("the editor's menu names each item anew when it opens, so a language change shows at once", () => {
+  const names = menuNames();
+  const added = [...menuLabels().filter((item) => item.id), ...textStyles()].filter((item) => item.id.startsWith("tex64."));
+  const ids = added.map((item) => item.id);
+  assert.ok(ids.includes("tex64.comments.add.") && ids.includes("tex64.wrap.textbf") && ids.includes("tex64.ai-edit-selection"));
+  for (const item of added) {
+    assert.ok(names[item.id], `${item.id} is not in LABELS (editor-context-menu.ts)`);
+    const expected = item.calls.length ? item.calls : null;
+    if (expected) assert.deepEqual(uiTextCalls(names[item.id]), expected, item.id);
+    else assert.match(names[item.id].getText(), /aiText\("ask_axiom"\)/, item.id);
+  }
 });
 
 test("the sidebar's menu names its tabs in the UI language", (t) => {
@@ -135,8 +183,10 @@ test("Ask Axiom is translated in every UI language", () => {
 
 const { STRINGS } = load("web-src/math/fork/src/editor/l10n-strings.ts");
 const menuSource = read("web-src/math/fork/src/editor/default-menu.ts");
-// Hidden in TeX64 (web-src/app/blocks/mathlive.ts), so never read.
-const HIDDEN = /^menu\.(mode|font-style|color|background-color|cut|copy|paste|select-all)/;
+// Hidden in TeX64 by their ids (web-src/app/blocks/mathlive.ts), so never read.
+const HIDDEN = /^menu\.(mode|color|background-color|cut|copy|paste)/;
+// Hidden by their English label, which Japanese and Chinese therefore keep.
+const HIDDEN_BY_LABEL = { "menu.font-style": "Font style", "menu.select-all": "Select all" };
 const mathKeys = [
   ...[...menuSource.matchAll(/localize\(\s*'(menu\.[^']+)'/g)].map((match) => match[1]),
   ...[...menuSource.matchAll(/id: 'insert-([^']+)'/g)].map((match) => `menu.insert.${match[1]}`).filter((key) => key in STRINGS.en),
@@ -149,6 +199,10 @@ test("the math input's menu is translated under the name TeX64 gives each langua
     for (const key of mathKeys) {
       // Headings are left out of TeX64's menu; Japanese never had them.
       if (locale === "ja" && key.includes(".heading-")) continue;
+      if (key in HIDDEN_BY_LABEL && ["ja", "zh"].includes(locale)) {
+        assert.equal(STRINGS[locale][key], HIDDEN_BY_LABEL[key], `${locale} ${key} would appear in the menu`);
+        continue;
+      }
       if (!isTranslated(locale, STRINGS.en[key], STRINGS[locale]?.[key])) missing.push(`${locale}: ${key}`);
     }
   }
@@ -162,7 +216,7 @@ test("adding a row above and below, a column left and right, are not swapped", (
     ko: ["위에 행 추가", "아래에 행 추가", "왼쪽에 열 추가", "오른쪽에 열 추가"],
     fr: ["Ajouter une Ligne Avant", "Ajouter une Ligne Après", "Ajouter une Colonne Avant", "Ajouter une Colonne Après"],
     de: ["Zeile oberhalb einfügen", "Zeile unterhalb einfügen", "Spalte links einfügen", "Spalte rechts einfügen"],
-    es: ["Añadir Línea Antes", "Añadir Línea Después", "Añadir Columna Antes", "Añadir Columna Después"],
+    es: ["Añadir fila arriba", "Añadir fila abajo", "Añadir columna a la izquierda", "Añadir columna a la derecha"],
   };
   for (const [locale, labels] of Object.entries(expected)) {
     assert.deepEqual(["row above", "row below", "column before", "column after"].map((what) => STRINGS[locale][`menu.array.add ${what}`]), labels, locale);
