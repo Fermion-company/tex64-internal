@@ -1,4 +1,4 @@
-import { getUiLocale } from "./i18n.js";
+import { getUiLocale, uiText } from "./i18n.js";
 
 export const TAB_KEYS = [
   "files",
@@ -67,7 +67,7 @@ const EN_TAB_CONFIG: Record<TabKey, TabConfigEntry> = {
 };
 
 // The Japanese tab copy had degraded to machine-mangled English at some point;
-// this is the actual Japanese. Other locales fall back to EN_TAB_CONFIG.
+// this is the actual Japanese. Other locales translate EN_TAB_CONFIG.
 const JA_TAB_CONFIG: Record<TabKey, TabConfigEntry> = {
   files: {
     label: "ファイル",
@@ -115,4 +115,6 @@ const JA_TAB_CONFIG: Record<TabKey, TabConfigEntry> = {
 
 export const TAB_KEY_SET = new Set<TabKey>(TAB_KEYS);
 
-export const getTabConfig = () => (getUiLocale() === "ja" ? JA_TAB_CONFIG : EN_TAB_CONFIG);
+// A tab's name in the UI language.
+export const getTabLabel = (key: TabKey) =>
+  getUiLocale() === "ja" ? JA_TAB_CONFIG[key].label : uiText(EN_TAB_CONFIG[key].label);
