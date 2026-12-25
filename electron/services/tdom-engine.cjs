@@ -1230,6 +1230,7 @@ class TdomEngineService {
           ...(canonicalBuild ? { canonicalBuild } : {}),
           openRequestId: pending.requestId,
           ...(preview ? { reopen: paper.stream, reopenState: 2 } : {}),
+          ...(snapshot.book ? { book: snapshot.book } : {}),
           ...(reader ? { reader } : {}),
           // The viewer fetches /doc separately. Older engines still return the full document.
           compactResponse: true,
@@ -1384,7 +1385,9 @@ class TdomEngineService {
         return { ok: true, limited: true, ...(length.pages ? { pages: length.pages } : {}),
           ...(window?.pending ? { pending: true } : {}) };
       }
-      if (window) snapshot.paper?.stop();
+      // (the chapter's own sheets of the Build: what is typed while it opens is shown on them)
+      if (window?.outer) snapshot.paper?.windowed();
+      else if (window) snapshot.paper?.stop();
       const showWindow = () => {
         this.windowedPath = window ? normalizedPath : null;
         this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
@@ -1489,6 +1492,7 @@ class TdomEngineService {
         // /open may bootstrap a full document. Incremental /edit below stays
         // live during Build; the engine lease suppresses only its heavy
         // canonical fallback work.
+        snapshot.book = window?.outer ?? null;
         const opened = await this.openAfterBuildLease(snapshot);
         this.assertLifecycle(generation);
         acceptedSrcRev = opened?.srcRev;

@@ -185,3 +185,32 @@ test("a file other than the root goes with its text at the open, then with what 
   assert.equal(posts.at(-1).source, null, "a file that cannot be read");
   lost.stop();
 });
+
+test("a long document is told from the text the engine opens: its root, cut to the chapter", async () => {
+  const chapter = path.resolve("/p/ch/one.tex");
+  const make = () => {
+    const snapshot = { source: "whole", projectRoot: "/p", filePath: path.resolve("/p/main.tex"), overlays: new Map() };
+    const paper = new OpeningPaper(snapshot, 7, () => {}, () => "saved");
+    const posts = [];
+    paper.post = async body => { posts.push(body); return { ready: true }; };
+    snapshot.own = { source: snapshot.source, overlays: new Map() };
+    snapshot.source = "cut";
+    return { paper, posts };
+  };
+  const turn = () => new Promise(resolve => setTimeout(resolve, 5));
+  const { paper, posts } = make();
+  // (typed in the chapter before the document was cut)
+  paper.edit({ sync: 7, edits: [{ path: "ch/one.tex", full: "saved, x" }] });
+  paper.windowed();
+  await turn();
+  assert.equal(posts.at(-1).source, "cut");
+  assert.deepEqual(posts.at(-1).others, [{ path: chapter, open: "saved", text: "saved, x" }]);
+  paper.stop();
+  // the root itself typed in: its text is the user's, not the cut one's
+  const typed = make();
+  typed.paper.edit({ sync: 7, edits: [{ path: "main.tex", changes: [{ offset: 5, length: 0, text: "!" }] }] });
+  typed.paper.windowed();
+  await turn();
+  assert.equal(typed.posts.at(-1).source, "whole!");
+  typed.paper.stop();
+});

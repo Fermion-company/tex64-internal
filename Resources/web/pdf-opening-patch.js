@@ -21,20 +21,35 @@ export function openingPatch(pdfViewer, eventBus, current, pending, shown, notic
   // (one set a patch: a surface that only stops being pending keeps its seq)
   const fonts = new Map();
   let serial = 0;
-  const fontKey = s => s && `${s.epoch}:${s.stream}:${s.seq}`;
+  // (`made`: a long book's is shown when it is made, though more was typed meanwhile)
+  const fontKey = s => s && `${s.epoch}:${s.stream}:${s.seq}:${s.made ?? 0}`;
   const dropFonts = keep => {
     const kept = keep.map(fontKey);
     for (const [key, set] of fonts) {
       if (kept.includes(key)) continue;
       for (const face of set.faces) document.fonts.delete(face);
+      for (const image of set.images) if (image) URL.revokeObjectURL(image.src);
       fonts.delete(key);
     }
   };
   const loadFonts = surface => {
     const key = fontKey(surface);
     if (fonts.has(key) || !surface?.patch) return;
-    const set = { state: "loading", faces: [], glyphs: [] };
+    const set = { state: "loading", faces: [], glyphs: [], images: [] };
     fonts.set(key, set);
+    // A paragraph of a long book comes as a picture of itself (tdom-engine
+    // early-block.js), of which a part is shown: there is nothing else to show.
+    const drawn = surface.patch.rows.map(row => typeof row.image?.svg === "string" ? row.image.svg : null);
+    if (drawn.some(Boolean)) {
+      set.images = drawn.map(svg => svg && Object.assign(new Image(),
+        { src: URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })) }));
+      Promise.all(set.images.map(image => image?.decode())).then(() => "paths", () => "failed").then(state => {
+        if (fonts.get(key) !== set) return;
+        set.state = state;
+        schedule();
+      });
+      return;
+    }
     let built = [];
     try {
       built = patchFontSet(surface.patch.rows, `TdomOpening${++serial}`);
@@ -88,7 +103,7 @@ export function openingPatch(pdfViewer, eventBus, current, pending, shown, notic
         layer.dataset.scale === `${canvas.width}x${canvas.height}`) return;
     loadFonts(surface);
     const text = fonts.get(fontKey(surface));
-    if (text?.state === "loading") return;
+    if (text?.state === "loading" || text?.state === "failed") return;
     const next = document.createElement("div");
     next.dataset.openingPatch = String(surface.seq);
     next.dataset.openingPage = String(patch.page);
@@ -129,11 +144,29 @@ export function openingPatch(pdfViewer, eventBus, current, pending, shown, notic
       if (delta) {
         // The lines below move by whole pixels: copied, not resampled.
         const shift = Math.round(delta * sy);
-        const from = Math.round((y + row.height) * sy), to = Math.round((end - Math.max(0, delta)) * sy);
+        // (`cut`: the lines below it have no room left on this page)
+        const from = Math.round((y + row.height) * sy);
+        const to = Math.round(Math.min(row.cut ?? Infinity, end - Math.max(0, delta)) * sy);
         const cx = Math.round(x * sx), cw = Math.round((x + row.width) * sx) - cx;
         ctx.setTransform(1, 0, 0, 1, -left, -top);
         if (to > from && cw > 0) ctx.drawImage(canvas, cx, from, cw, to - from, cx, from + shift, cw, to - from);
         ctx.setTransform(sx, 0, 0, sy, -left, -top);
+      }
+      const image = text?.images[r];
+      if (image) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, y, row.width, row.foot - y);
+        ctx.clip();
+        const { x: ix, y: iy, width: iw, height: ih } = row.image;
+        ctx.drawImage(image, ix, iy, iw, ih);
+        // (macOS draws the text of the PDF.js canvas heavier than outlines:
+        // the picture is as dark as the lines around it with a second, faint coat)
+        if (/^Mac/.test(navigator.platform)) {
+          ctx.globalAlpha = 0.45;
+          ctx.drawImage(image, ix, iy, iw, ih);
+        }
+        ctx.restore();
       }
       ctx.fillStyle = "#000";
       const glyphs = text?.state === "ready" ? text.glyphs[r] ?? [] : [];
@@ -153,7 +186,7 @@ export function openingPatch(pdfViewer, eventBus, current, pending, shown, notic
       }
       band.dataset.lines = String(row.lines.length);
       band.dataset.glyphs = String(row.glyphs.length);
-      band.dataset.text = paths ? (glyphs.length ? "mixed" : "paths") : "fonts";
+      band.dataset.text = image ? "picture" : paths ? (glyphs.length ? "mixed" : "paths") : "fonts";
       next.append(band);
     }
     if (!next.childElementCount) return;
