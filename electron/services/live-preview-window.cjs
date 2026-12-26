@@ -253,6 +253,9 @@ const outerSheets = ({ units, index, seeds, paper, rootPath }) => {
   return { pdfPath: rootPath.replace(/\.tex$/i, ".pdf"), pages: paper.pages, before, afterFrom };
 };
 
+/** A chapter's file as the root names it. */
+const unitName = (rootPath, unitPath) => path.relative(path.dirname(rootPath), unitPath).split(path.sep).join("/");
+
 const readTextOrNull = (filePath) => {
   try { return fs.readFileSync(filePath, "utf8"); } catch { return null; }
 };
@@ -569,7 +572,20 @@ class LivePreviewWindow {
     const outer = state.paperKey === paperKey ? outerSheets({ units, index, seeds: state.seeds, paper, rootPath }) : null;
     return { overlays, rootText: windowRootText(rootText), unitPath: state.unitPath, pending: Boolean(state.probing),
       // (named, so that the viewer can tell another chapter from another Build)
-      outer: outer && { ...outer, chapter: path.relative(path.dirname(rootPath), state.unitPath).split(path.sep).join("/") } };
+      outer: outer && { ...outer, chapter: unitName(rootPath, state.unitPath) } };
+  }
+
+  /** The sheets of the last Build each chapter is on, as the root last planned
+   * reads them: [{ chapter, before, afterFrom }]. The reader may type in any of
+   * them while the engine opens the book with one. */
+  chapterSheets(rootPath, paper) {
+    const state = this.states.get(rootPath);
+    if (!state?.made || !state.seeds) return [];
+    const units = rootUnits(rootPath, state.made.rootText);
+    return units.flatMap((unit, index) => {
+      const outer = state.seeds.has(unit.filePath) && outerSheets({ units, index, seeds: state.seeds, paper, rootPath });
+      return outer ? [{ chapter: unitName(rootPath, unit.filePath), before: outer.before, afterFrom: outer.afterFrom }] : [];
+    });
   }
 
   /** The chapter `filePath` belongs to as the root last planned reads them; null: none. */

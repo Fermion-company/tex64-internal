@@ -150,6 +150,12 @@ test("a long book is probed once per Build paper, then windows follow the file b
     const third = await ask(path.join(dir, "tex", "three.tex"));
     assert.match(third.overlays.get(path.join(dir, "tex", "two.tex")), /\\setcounter\{page\}\{181\}/);
     assert.equal(probes, 1);
+    // (what the engine is told when it opens the book with any one of them)
+    const sheets = window.chapterSheets(rootPath, third.outer);
+    assert.deepEqual(sheets.map((c) => c.chapter), ["tex/one.tex", "tex/two.tex", "tex/three.tex"]);
+    assert.deepEqual(sheets.at(-1), { chapter: "tex/three.tex", before: third.outer.before, afterFrom: third.outer.afterFrom });
+    assert.equal(sheets[1].before, second.outer.before);
+    assert.deepEqual(window.chapterSheets(path.join(dir, "another.tex"), third.outer), []);
     // another session reads what this one saved
     const later = new LivePreviewWindow({ runProbe: () => { throw new Error("not probed again"); } });
     const reopened = await later.plan({ rootPath, rootText: fs.readFileSync(rootPath, "utf8"), projectRoot: dir,
@@ -295,7 +301,8 @@ const windowedService = (dir, { pages = 250, plan }) => {
   const service = new TdomEngineService({
     pageLimit: new LivePreviewPageLimit({ countPages: async () => pages }),
     loadBuildCache: async () => ({ hit: false }),
-    liveWindow: { plan: async (request) => { asked.push(request); return plan(request); }, stop() {} },
+    liveWindow: { plan: async (request) => { asked.push(request); return plan(request); }, stop() {},
+      chapterSheets: (rootPath, { before, afterFrom }) => [{ chapter: "tex/two.tex", before, afterFrom }] },
     pageWatchIntervalMs: 0,
   });
   const opened = [];
@@ -503,6 +510,8 @@ test("the engine is told of the outer sheets once, and again when the chapter ch
     assert.deepEqual(posts, [["/outer", { pdfPath: path.join(dir, "book.pdf"), pages: 250, before: 90, afterFrom: 180 }]]);
     await push();
     assert.equal(posts.length, 1, "the same sheets are not sent again");
+    assert.deepEqual([opened[0].book.before, opened[0].book.chapters], [90, [{ chapter: "tex/two.tex", before: 90, afterFrom: 180 }]],
+      "the open names them too, and those of every chapter");
     before = 180;
     await push().catch(() => {});
     assert.deepEqual(posts.filter(([url]) => url === "/outer").at(-1)[1].before, 180);

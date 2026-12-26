@@ -1492,7 +1492,8 @@ class TdomEngineService {
         // /open may bootstrap a full document. Incremental /edit below stays
         // live during Build; the engine lease suppresses only its heavy
         // canonical fallback work.
-        snapshot.book = window?.outer ?? null;
+        snapshot.book = window?.outer
+          ? { ...window.outer, chapters: this.liveWindow.chapterSheets(snapshot.filePath, window.outer) } : null;
         const opened = await this.openAfterBuildLease(snapshot);
         this.assertLifecycle(generation);
         acceptedSrcRev = opened?.srcRev;
