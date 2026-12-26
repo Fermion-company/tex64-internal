@@ -153,7 +153,8 @@ test("a long book is probed once per Build paper, then windows follow the file b
     // (what the engine is told when it opens the book with any one of them)
     const sheets = window.chapterSheets(rootPath, third.outer);
     assert.deepEqual(sheets.map((c) => c.chapter), ["tex/one.tex", "tex/two.tex", "tex/three.tex"]);
-    assert.deepEqual(sheets.at(-1), { chapter: "tex/three.tex", before: third.outer.before, afterFrom: third.outer.afterFrom });
+    assert.deepEqual(sheets.at(-1), { chapter: "tex/three.tex", before: third.outer.before, afterFrom: third.outer.afterFrom, counters: [["chapter", 2]] });
+    assert.deepEqual(second.outer.counters, [["chapter", 1]], "what the chapter's numbers count on from");
     assert.equal(sheets[1].before, second.outer.before);
     assert.deepEqual(window.chapterSheets(path.join(dir, "another.tex"), third.outer), []);
     // another session reads what this one saved
