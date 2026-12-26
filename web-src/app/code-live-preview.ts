@@ -93,7 +93,7 @@ type MonacoEditorApi = {
 };
 
 type DirtySnapshot = { path: string; content: string; isDirty: boolean; truncated: boolean };
-const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins)$/i;
+const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins|tikz|pgf)$/i;
 
 export const initCodeLivePreview = ({
   getCompileEngine = () => "lualatex",

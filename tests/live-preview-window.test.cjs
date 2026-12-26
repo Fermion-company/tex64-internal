@@ -151,6 +151,8 @@ test("a file read by a chapter belongs to that chapter", () => {
   assert.equal(unitIndexOf("/p/tex/sections/a.tex", units, readText, "/p"), 0);
   assert.equal(unitIndexOf("/p/tex/sections/deep.tex", units, readText, "/p"), 0);
   assert.equal(unitIndexOf("/p/tex/parts/b.tex", units, readText, "/p"), 1);
+  texts.set("/p/tex/two.tex", "\\input{\\subfix{../figures/one.tikz}}\\par\n");
+  assert.equal(unitIndexOf("/p/figures/one.tikz", units, (file) => (file === "/p/figures/one.tikz" ? "z" : readText(file)), "/p"), 1);
   assert.equal(unitIndexOf("/p/styles/x.sty", units, readText, "/p"), -1);
 });
 

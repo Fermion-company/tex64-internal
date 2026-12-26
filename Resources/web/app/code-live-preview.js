@@ -70,7 +70,7 @@ const isPlainTypedChange = (event) => {
     return event.isFlush !== true && Array.isArray(event.changes) && event.changes.length === 1 &&
         typeof ((_a = event.changes[0]) === null || _a === void 0 ? void 0 : _a.text) === "string" && PLAIN_TYPED_TEXT_RE.test(event.changes[0].text);
 };
-const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins)$/i;
+const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins|tikz|pgf)$/i;
 export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, showKeptPaper, closeFirstPaper, }) => {
     var _a, _b;
     // The document the live paper follows, decided like a Build: a file that is

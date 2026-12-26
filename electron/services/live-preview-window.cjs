@@ -31,7 +31,7 @@ const PROBE_RECORD_EXT = ".t64w";
 const OWN_SHEET = "texsfwindow@own";
 const PROBE_TIMEOUT_MS = 30 * 60_000;
 const UNIT_RE = /^\s*\\(subfile|include|input)\s*\{([^{}]+)\}\s*$/;
-const NESTED_RE = /\\(?:subfile|include|input)\s*\{([^{}]+)\}/g;
+const NESTED_RE = /\\(?:subfile|include|input)\s*\{\s*(?:\\subfix\s*\{([^{}]+)\}\s*|([^{}]+))\}/g;
 // What a Build leaves that only a viewer or a build tool reads.
 const NOT_AUXILIARY_RE = /\.(?:pdf|synctex(?:\.gz)?|log|fls|fdb_latexmk|tex|sty|cls|xdv|dvi)$/i;
 
@@ -392,7 +392,7 @@ const unitIndexOf = (filePath, units, readText = readTextOrNull, rootDir = null)
       const text = readText(file);
       if (typeof text !== "string") return false;
       for (const match of text.matchAll(NESTED_RE)) {
-        const name = withTexExtension(match[1].trim());
+        const name = withTexExtension((match[1] ?? match[2]).trim());
         // \input resolves against the root's folder, \subfile against the file's own
         for (const base of new Set([rootDir ?? path.dirname(units[index].filePath), path.dirname(file)])) {
           const child = path.resolve(base, name);

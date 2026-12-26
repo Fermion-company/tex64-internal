@@ -37,7 +37,7 @@ async function previewSearchPaths(sandbox, stage, cwd, root, rootFile) {
   return { entries, aliases };
 }
 
-const SOURCE_EXTENSION = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins)$/i;
+const SOURCE_EXTENSION = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins|tikz|pgf)$/i;
 function recordedProjectPath(map, recorded) {
   const name = originalInput(map.aliases, recorded);
   const base = [map.temp, map.realTemp, map.root, map.realRoot].find(base => isPathWithinRoot(base, name));
