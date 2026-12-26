@@ -124,14 +124,21 @@ const hollowUnit = (unit, text, inner = "") => {
   return `${text.slice(0, begin.index + begin[0].length)}\n${inner ? `${inner}\n` : ""}\\end{document}\n`;
 };
 
-/** The \newlabel lines of a Build's .aux, with those of the .aux files it reads (one per \include). */
+/**
+ * The \newlabel lines of a Build's .aux, with those of the .aux files it reads
+ * (one per \include), and the values a class left there of the whole document
+ * (\gdef\name{…}: how many chapters it has, say). The .aux of a chapter set by
+ * itself has them of that chapter. The kernel's own (\@abspage@last) are of the
+ * run that reads them, and what is made of commands (a table's column widths)
+ * of the place it was written for.
+ */
 const buildLabels = (auxPath, readText = readTextOrNull) => {
   const lines = [];
   const collect = (file, depth) => {
     const text = readText(file);
     if (typeof text !== "string") return;
     for (const line of text.split("\n")) {
-      if (/^\\newlabel\{/.test(line) && bracesBalanced(line)) lines.push(line);
+      if (/^\\(?:newlabel\{|gdef ?\\(?!@)[A-Za-z@]+ ?\{[^#\\]*$)/.test(line) && bracesBalanced(line)) lines.push(line);
       const read = depth < 2 ? /^\\@input\{([^{}]+\.aux)\}\s*$/.exec(line) : null;
       if (read) collect(path.resolve(path.dirname(auxPath), read[1]), depth + 1);
     }
@@ -163,7 +170,7 @@ const texReadablePath = (filePath) => !/[%#{}\\~^&$"]/.test(filePath);
  * The state a chapter starts from, as one line of LaTeX. `labelsPath` is a
  * file of the Build's \newlabel lines: the numbers and pages of every other
  * chapter, as of that Build. A label the document has defined itself (from
- * its own run) keeps its own value.
+ * its own run) keeps its own value; a value of the whole document does not.
  */
 const seedText = (seed, labelsPath = null) => {
   const labels = labelsPath && texReadablePath(labelsPath)

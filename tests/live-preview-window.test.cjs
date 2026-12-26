@@ -575,6 +575,10 @@ test("the Build's labels reach the chapter through a file, and only where the pa
   ]);
   assert.deepEqual(buildLabels("/p/book.aux", (file) => files.get(file) ?? null),
     ["\\newlabel{a}{{1}{2}}", "\\newlabel{b}{{3}{4}{title}{section.3}{}}"]);
+  // (what a class wrote of the whole document at its end: a chapter by itself would count only itself)
+  files.set("/p/book.aux", "\\newlabel{a}{{1}{2}}\n\\gdef\\chaptersinall{19}\n\\gdef \\my@parts {3}\n\\gdef\\open{1\n\\gdef\\takes#1{x}\n\\gdef\\holds{#1}\n\\gdef \\LT@i {\\LT@entry {1}{9pt}}\n\\gdef \\@abspage@last{435}\n");
+  assert.deepEqual(buildLabels("/p/book.aux", (file) => files.get(file) ?? null),
+    ["\\newlabel{a}{{1}{2}}", "\\gdef\\chaptersinall{19}", "\\gdef \\my@parts {3}"]);
   const seed = { page: 7, counters: [] };
   assert.equal(seedText(seed, "/p/.tex64/live-window/x.labels.tex"),
     "\\begingroup\\input{/p/.tex64/live-window/x.labels.tex}\\endgroup\\clearpage\\setcounter{page}{7}");
