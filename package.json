@@ -75,6 +75,7 @@
       "Resources/git-runtime/**",
       "Resources/poppler/**",
       "Resources/tdom-engine/**",
+      "Resources/web/pdfjs/**",
       "Resources/web/mathlive/**",
       "Resources/web/math/**",
       "Resources/web/app/blocks/math-input-utils.js",
