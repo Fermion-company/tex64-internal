@@ -20,6 +20,8 @@ const fetch = async (...args) => {
 // new version downloads and verifies it in the background with no UI, and the
 // renderer shows one small chip only once the installer is ready. Opening the
 // installer stays the user's click (the renderer saves first).
+const INSTALLER_OPENS_MS = 1_500;
+
 const createUpdateHandlers = ({
   platformService,
   shell,
@@ -31,6 +33,7 @@ const createUpdateHandlers = ({
   updateDownloadDir,
   storeManagedUpdates = false,
   backgroundChecks = true,
+  quitApp = null,
   fetchImpl = fetch,
 }) => {
   const isStoreManagedUpdates = storeManagedUpdates === true;
@@ -278,6 +281,7 @@ const createUpdateHandlers = ({
       if (!update?.hasUpdate) {
         downloadedInstallerPath = null;
         downloadedVersion = null;
+        if (update) await removeOldInstallers();
         setUpdateStatus(
           {
             phase: "up-to-date",
@@ -346,6 +350,19 @@ const createUpdateHandlers = ({
         source
       );
       return null;
+    }
+  };
+  // An installer is 650 MB, and every update used to leave its own behind.
+  // Keeps the one in use and what another TeX64 process is still writing.
+  const removeOldInstallers = async (keepName = null) => {
+    const names = await fsp.readdir(updateDownloadDir).catch(() => []);
+    for (const name of names) {
+      const partial = /\.part-\d+$/.test(name);
+      if (name === keepName || (!partial && !INSTALLER_NAME.test(name))) continue;
+      const file = path.join(updateDownloadDir, name);
+      const stat = await fsp.lstat(file).catch(() => null);
+      if (!stat?.isFile() || (partial && Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000)) continue;
+      await fsp.rm(file, { force: true }).catch(() => {});
     }
   };
   const downloadUpdateArtifact = async (artifactUrl, latestVersion, expectedDigest) => {
@@ -439,6 +456,7 @@ const createUpdateHandlers = ({
         name: path.basename(finalPath),
         digest: expectedDigest.hex,
       })).catch(() => {});
+      await removeOldInstallers(path.basename(finalPath));
       return {
         path: finalPath,
         totalBytes,
@@ -642,6 +660,13 @@ const createUpdateHandlers = ({
         },
         "install"
       );
+      // macOS does not replace an app that is open: with TeX64 still running,
+      // dragging the new one into Applications was refused. The files were
+      // saved before this (installUpdate in the renderer), and the quit asks
+      // the editor once more. Give the disk image a moment to come up first.
+      if (appPlatform === "darwin" && typeof quitApp === "function") {
+        setTimeout(quitApp, INSTALLER_OPENS_MS).unref?.();
+      }
     } catch (error) {
       setUpdateStatus(
         {

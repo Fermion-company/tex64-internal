@@ -1396,6 +1396,7 @@ const miscHandlers = createMiscHandlers({
   ensureProtocolClient: distributionRuntime.registerCustomProtocol
     ? registerProtocolClient
     : null,
+  quitApp: () => app.quit(),
   runtimeInfo: {
     version: app.getVersion(),
     platform: process.platform,

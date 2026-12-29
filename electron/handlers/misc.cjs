@@ -14,6 +14,7 @@ const createMiscHandlers = (deps) => {
     platformService,
     ensureProtocolClient,
     runtimeInfo,
+    quitApp,
   } = deps;
   const appVersion =
     typeof runtimeInfo?.version === "string" && runtimeInfo.version.trim()
@@ -61,6 +62,7 @@ const createMiscHandlers = (deps) => {
     updateDownloadDir,
     backgroundChecks: runtimeInfo?.packaged !== false,
     storeManagedUpdates,
+    quitApp,
   });
 
   const latestChecks = new Map();
