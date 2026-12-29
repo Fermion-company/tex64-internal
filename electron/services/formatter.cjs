@@ -590,7 +590,7 @@ const stripBlankLinesInMathEnv = (content, settings) => {
   return { content: result, changed };
 };
 
-// A save waits for the formatter. Past this the basic formatting is used.
+// A save waits for the formatter. Past this the text is saved as it is.
 const LATEXINDENT_TIMEOUT_MS = 30_000;
 
 class FormatterService {
@@ -684,6 +684,12 @@ class FormatterService {
       formatted = await fsp.readFile(tempPath, "utf8").catch(() => null);
     }
     await safeRm(runDir);
+    // A long document can take this much. The basic formatting indents another
+    // way: using it here would rewrite the whole file.
+    if (result.timedOut) {
+      return { ok: true, content: rawContent, formatted: false,
+        warning: "latexindent did not finish in time; the file was left as it is." };
+    }
     if (result.status === 0 && formatted !== null) {
       const cleaned = stripBlankLinesInMathEnv(formatted, normalizedSettings);
       return {
