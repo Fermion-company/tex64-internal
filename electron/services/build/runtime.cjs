@@ -4,6 +4,7 @@ const {
 } = require("../process-tree.cjs");
 
 const { shouldForceMissingTool } = require("./utils.cjs");
+const { CapturedOutput } = require("../captured-process.cjs");
 const {
   extendTexlivePath,
   findTexCommand,
@@ -37,7 +38,7 @@ module.exports = (BuildService) => {
         detached: process.platform !== "win32",
       });
       this.activeProcess = proc;
-      let output = "";
+      const output = new CapturedOutput();
       let timedOut = false;
       let cleanupFailed = false;
       let settled = false;
@@ -65,10 +66,10 @@ module.exports = (BuildService) => {
           const settle = (verified = true) => {
             if (!verified && !cleanupFailed) {
               cleanupFailed = true;
-              output += "\n[tex64] Windows process-tree cleanup could not be verified.\n";
+              output.append("\n[tex64] Windows process-tree cleanup could not be verified.\n");
             }
             finish(resolve, {
-              output,
+              output: output.toString(),
               status: 1,
               cancelled: true,
               timedOut,
@@ -95,9 +96,9 @@ module.exports = (BuildService) => {
         // so only our own settlement flag proves that the lease is released.
         if (settled) return;
         timedOut = true;
-        output += `\n[tex64] Build process exceeded ${Math.round(
+        output.append(`\n[tex64] Build process exceeded ${Math.round(
           processTimeoutMs / 1000
-        )} seconds and was stopped.\n`;
+        )} seconds and was stopped.\n`);
         this.cancelCurrentRun();
         // A descendant can inherit latexmk's stdout pipe and prevent Node's
         // close event even after the parent exits. The process-group kill in
@@ -106,12 +107,8 @@ module.exports = (BuildService) => {
         scheduleForcedCompletion();
       }, processTimeoutMs);
       if (typeof timeout?.unref === "function") timeout.unref();
-      proc.stdout.on("data", (chunk) => {
-        output += chunk.toString();
-      });
-      proc.stderr.on("data", (chunk) => {
-        output += chunk.toString();
-      });
+      output.listen(proc.stdout);
+      output.listen(proc.stderr);
       proc.on("error", (err) => {
         finish(reject, err);
       });
@@ -119,10 +116,10 @@ module.exports = (BuildService) => {
         const settle = (verified = true) => {
           if (!verified && !cleanupFailed) {
             cleanupFailed = true;
-            output += "\n[tex64] Windows process-tree cleanup could not be verified.\n";
+            output.append("\n[tex64] Windows process-tree cleanup could not be verified.\n");
           }
           finish(resolve, {
-            output,
+            output: output.toString(),
             status: code ?? 1,
             cancelled: this.cancelRequested || timedOut,
             timedOut,

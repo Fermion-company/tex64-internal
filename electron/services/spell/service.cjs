@@ -1,6 +1,6 @@
 "use strict";
 
-// Spell-check service (main process). Wraps nspell + English/German Hunspell
+// Spell-check service (main process). Wraps nspell + English/German/Spanish Hunspell
 // dictionaries and a persisted user dictionary. The renderer does
 // the LaTeX-aware tokenization and sends prose words here to be checked, mirroring
 // the math-ocr / texlab service convention.
@@ -23,9 +23,8 @@ class SpellService {
   }
 
   normalizeLocale(locale) {
-    return typeof locale === "string" && locale.toLowerCase().startsWith("de")
-      ? "de"
-      : "en";
+    const language = typeof locale === "string" ? locale.toLowerCase().slice(0, 2) : "";
+    return language === "de" || language === "es" ? language : "en";
   }
 
   async ensureUserWordsLoaded() {
@@ -48,7 +47,9 @@ class SpellService {
       const dictionaryModule =
         normalizedLocale === "de"
           ? await import("dictionary-de")
-          : await import("dictionary-en");
+          : normalizedLocale === "es"
+            ? await import("dictionary-es")
+            : await import("dictionary-en");
       const dictionary = dictionaryModule.default || dictionaryModule;
       const spell = nspell(dictionary);
       await this.ensureUserWordsLoaded();

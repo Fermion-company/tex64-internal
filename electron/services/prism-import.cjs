@@ -19,6 +19,7 @@ const { withProjectFileWrites, writeProjectFile } = require("./project-file-writ
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
+const { isPathWithin } = require("./path-within.cjs");
 const zlib = require("node:zlib");
 const { Readable, Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
@@ -303,13 +304,13 @@ const extractZip = async (zipPath, destinationDir, { onProgress = () => {}, sign
     for (const { entry, relativePath } of planned) {
       checkAborted();
       const target = path.resolve(realRoot, ...relativePath.split("/"));
-      if (target !== realRoot && !target.startsWith(realRoot + path.sep)) {
+      if (!isPathWithin(realRoot, target)) {
         throw new Error(`Unsafe path inside the zip: ${relativePath}`);
       }
       const madeFolder = await fsp.mkdir(path.dirname(target), { recursive: true });
       if (madeFolder) createdFolders.push(madeFolder);
       const parentReal = await fsp.realpath(path.dirname(target));
-      if (parentReal !== realRoot && !parentReal.startsWith(realRoot + path.sep)) {
+      if (!isPathWithin(realRoot, parentReal)) {
         throw new Error(`Unsafe path inside the zip: ${relativePath}`);
       }
       const size = await writeEntry(zip, stat.size, entry, target, { signal, onCreated: (file) => createdFiles.push(file) });

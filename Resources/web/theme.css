@@ -5023,6 +5023,40 @@ input.settings-select {
   visibility: hidden;
 }
 
+/* Vim's mode, pending keys and ":" line, under the text as in Vim. */
+.editor-vim-status {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  font: 11px/22px var(--font-mono, Menlo, Consolas, monospace);
+  color: var(--text);
+  background: var(--bg);
+}
+
+.editor-vim-status input {
+  width: 60%;
+  border: 0;
+  outline: none;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+
+.editor-surface:has(> .editor-vim-status) .editor-host {
+  bottom: 22px;
+}
+
+.editor-group.is-empty .editor-vim-status,
+.editor-host.is-hidden ~ .editor-vim-status {
+  visibility: hidden;
+}
+
 .editor-viewer {
   position: absolute;
   inset: 0;
@@ -8821,7 +8855,7 @@ button.issue-main:hover .issue-summary { color: var(--accent-strong); }
   word-break: break-word !important;
 }
 
-/* Keep the corner fixed when the source needs space below a wide formula. */
+/* The formula preview stands in a corner of the pane, over the source. */
 .editor-surface,
 .monaco-editor:not(.editor-host .monaco-editor) {
   anchor-name: --tex64-formula-pane;
@@ -8837,12 +8871,13 @@ button.issue-main:hover .issue-summary { color: var(--accent-strong); }
   bottom: auto !important;
 }
 
-.editor-host:has(.monaco-hover:not(.hidden) .tex64-hover-reserve) {
-  top: var(--tex64-hover-clearance, 0px);
+.monaco-editor .monaco-resizable-hover:has(.monaco-hover .tex64-hover-low) {
+  top: auto !important;
+  bottom: calc(anchor(bottom) + 14px) !important;
 }
 
-.monaco-editor .monaco-resizable-hover:has(.tex64-hover-over-source),
-.monaco-editor .monaco-resizable-hover:has(.tex64-hover-over-source) * {
+.monaco-editor .monaco-resizable-hover:has(.tex64-hover-over-source, .tex64-hover-over-text),
+.monaco-editor .monaco-resizable-hover:has(.tex64-hover-over-source, .tex64-hover-over-text) * {
   pointer-events: none !important;
 }
 

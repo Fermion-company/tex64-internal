@@ -491,6 +491,7 @@ const defaultRunProbe = ({ rootPath, workDir, env, signal }) => new Promise((res
     cwd: rootDir,
     env,
     stdio: "ignore",
+    windowsHide: true,
     signal,
   });
   const timer = setTimeout(() => child.kill("SIGKILL"), PROBE_TIMEOUT_MS);

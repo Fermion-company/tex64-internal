@@ -207,6 +207,7 @@ const runShellCommand = (
       cwd,
       env: { ...process.env, ...sanitizedEnv },
       shell: false,
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

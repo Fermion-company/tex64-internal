@@ -13,6 +13,7 @@ import { getCurrentAppearanceTheme, onAppearanceThemeChange } from "./appearance
 import { setupLsp } from "./lsp/setup-lsp.js";
 import { editorSettings } from "./editor-settings/editor-settings-store.js";
 import { attachEditorErgonomics } from "./editor-ergonomics.js";
+import { attachVimMode, isVimCommandMode } from "./editor-vim.js";
 import { createCodeCommentManager } from "./code-comments.js";
 import { SpellChecker } from "./spell/spell-check.js";
 import { decodeFigureBlockAt } from "./pro-canvas/figure-codec.js";
@@ -77,7 +78,7 @@ export const initMonacoSetup = (context, deps) => {
     };
     if (!monacoWindow.require || !monacoWindow.require.config) {
         deps.updateFallback(uiText("Monaco loader not found.", "Monacoのローダーが見つかりません。"));
-        return;
+        return api;
     }
     monacoWindow.require.config({ paths: { vs: requireBase } });
     monacoWindow.require(["vs/editor/editor.main"], () => {
@@ -199,7 +200,20 @@ export const initMonacoSetup = (context, deps) => {
             host.addEventListener("wheel", scrollFormulaHover, { capture: true, passive: false });
             sizeFormulaPreview(editor.getLayoutInfo());
             editor.onDidLayoutChange(sizeFormulaPreview);
-            attachEditorErgonomics(monacoWindow.monaco, editor, group);
+            attachEditorErgonomics(monacoWindow.monaco, editor, group, { isCommandMode: () => isVimCommandMode(editor) });
+            const undoOrRedo = (kind) => (target) => {
+                var _a;
+                // A file shared in a session is undone through the session, as Cmd+Z is.
+                if ((_a = deps.collab) === null || _a === void 0 ? void 0 : _a.isBound(group.currentFilePath))
+                    deps.collab[kind](target);
+                else
+                    target.trigger("vim", kind, null);
+            };
+            attachVimMode(editor, host, {
+                save: () => { var _a; return (_a = deps.saveActiveFile) === null || _a === void 0 ? void 0 : _a.call(deps); },
+                undo: undoOrRedo("undo"),
+                redo: undoOrRedo("redo"),
+            });
             attachSelectionDragAutoScroll(monacoWindow.monaco, editor, host);
             codeCommentManager.attachToEditor(group);
             // Tab accepts the focused suggestion (it used to move to the next row,

@@ -1,5 +1,6 @@
 import { buildLineDiff } from "./diff.js";
 import type { AppContext } from "./context.js";
+import { uiText } from "./i18n.js";
 
 export type DiffContext =
   | { type: "customApply"; apply: () => Promise<void> }
@@ -303,7 +304,7 @@ export const initDiffModal = (context: AppContext, deps: DiffModalDeps): DiffMod
           if (diffContext === custom) closeDiffModal();
         } catch (error) {
           if (diffContext === custom && diffSummary instanceof HTMLElement) {
-            diffSummary.textContent = error instanceof Error ? error.message : "変更を保存できませんでした。";
+            diffSummary.textContent = error instanceof Error ? error.message : uiText("The changes could not be saved.", "変更を保存できませんでした。");
           }
         } finally {
           pending = false;

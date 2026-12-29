@@ -29,7 +29,12 @@ import {
   isEnvironmentNameContext,
   keepNamedItems,
 } from "../completion-context.js";
-import { countAllEnvironmentPairs, planEnvironmentAccept } from "../editor-ergonomics.js";
+import {
+  countAllEnvironmentPairs,
+  ENVIRONMENT_TEMPLATES,
+  planEnvironmentAccept,
+  planEnvironmentTemplate,
+} from "../editor-ergonomics.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Monaco = any;
@@ -162,8 +167,24 @@ export const registerLspProviders = (
               !isInSnippetSession(monaco, model)
                 ? countAllEnvironmentPairs(documentLines, position.lineNumber - 1)
                 : null;
+            const templates = pairCounts ? Object.keys(ENVIRONMENT_TEMPLATES).flatMap((name) => {
+              if (!name.startsWith(textBeforeCaret.slice(nameStart))) return [];
+              const plan = planEnvironmentTemplate(lineText, position.column, name, pairCounts);
+              if (!plan) return [];
+              const plain: any = items.find((item: any) => item.label === name);
+              return [{
+                label: { label: name, description: ENVIRONMENT_TEMPLATES[name].detail },
+                kind: monaco.languages.CompletionItemKind?.Snippet ?? 27,
+                insertText: plan.snippet,
+                insertTextRules: monaco.languages.CompletionItemInsertTextRule?.InsertAsSnippet ?? 4,
+                range: new monaco.Range(position.lineNumber, plan.startColumn, position.lineNumber, plan.endColumn),
+                filterText: name,
+                // right below the plain name
+                sortText: `${plain?.sortText ?? name}~`,
+              }];
+            }) : [];
             return {
-              suggestions: items.map((item: any) => {
+              suggestions: [...items.map((item: any) => {
                 const monacoItem: any = toMonacoCompletionItem(monaco, item, defaultRange);
                 const name = item?.textEdit?.newText ?? item?.insertText ?? item?.label;
                 const accept =
@@ -184,7 +205,7 @@ export const registerLspProviders = (
                 // Stash the original LSP item so resolve can enrich it lazily.
                 monacoItem._lsp = item;
                 return monacoItem;
-              }),
+              }), ...templates],
               incomplete: Boolean(result.isIncomplete),
             };
           },

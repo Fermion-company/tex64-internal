@@ -15,6 +15,7 @@ const { historyBoundary } = require("./agent-history-boundary.cjs");
 
 const path = require("path");
 const fsp = require("fs/promises");
+const { isPathWithin } = require("./path-within.cjs");
 const {
   buildAgentPolicy,
   isBlockedPath,
@@ -44,7 +45,7 @@ const normalizeBuildTarget = (rootPath, value) => {
     ? path.resolve(raw)
     : path.resolve(rootPath, raw.replace(/\\/g, path.sep));
   const resolvedRoot = path.resolve(rootPath);
-  if (resolved !== resolvedRoot && !resolved.startsWith(`${resolvedRoot}${path.sep}`)) {
+  if (!isPathWithin(resolvedRoot, resolved)) {
     throw new Error("The document to compile must be inside the current workspace.");
   }
   if (path.extname(resolved).toLowerCase() !== ".tex") {
@@ -350,7 +351,7 @@ const executeToolCall = async (service, toolCall, conversationId) => {
           const resolvedRoot = path.resolve(capturedRootPath);
           if (
             resolvedPdfPath !== resolvedRoot &&
-            resolvedPdfPath.startsWith(`${resolvedRoot}${path.sep}`)
+            isPathWithin(resolvedRoot, resolvedPdfPath)
           ) {
             relativePdfPath = path
               .relative(resolvedRoot, resolvedPdfPath)

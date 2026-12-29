@@ -3,8 +3,9 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { mainText } = require("./main-text.cjs");
 
-const unavailable = () => Object.assign(new Error("Gitの退避データを保護できません。キーチェーンを利用できる状態で再試行してください。"), { code: "GIT_PROTECTION_UNAVAILABLE" });
+const unavailable = () => Object.assign(new Error(mainText("Git recovery data cannot be protected. Unlock the system keychain and try again.", "Gitの退避データを保護できません。キーチェーンを利用できる状態で再試行してください。")), { code: "GIT_PROTECTION_UNAVAILABLE" });
 
 // safeStorage wraps the random vault key with the operating system's secret
 // store. The key is never placed in the project, IPC, logs or Git arguments.

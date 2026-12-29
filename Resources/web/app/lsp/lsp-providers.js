@@ -6,7 +6,7 @@ import { uiText } from "../i18n.js";
 import { editorSettings } from "../editor-settings/editor-settings-store.js";
 import { toLspPosition, toMonacoTextEdit, toMonacoCompletionItem, toMarkdownString, toMonacoLocations, toMonacoDocumentSymbols, toMonacoWorkspaceEdit, toMonacoMarkerSeverity, toMonacoFoldingRanges, toMonacoDocumentHighlights, toMonacoInlayHints, toMonacoLinks, } from "./lsp-conversions.js";
 import { dropNonEnvironmentItems, findDefinedEnvironments, isBeginNameContext, isEnvironmentNameContext, keepNamedItems, } from "../completion-context.js";
-import { countAllEnvironmentPairs, planEnvironmentAccept } from "../editor-ergonomics.js";
+import { countAllEnvironmentPairs, ENVIRONMENT_TEMPLATES, planEnvironmentAccept, planEnvironmentTemplate, } from "../editor-ergonomics.js";
 const DEFAULT_TRIGGER_CHARACTERS = ["\\", "{", "}", "[", "(", ",", "/", "@", " ", "="];
 const uriOf = (model) => model.uri.toString();
 // Environment names defined in the open LaTeX documents (the one being edited
@@ -120,24 +120,43 @@ export const registerLspProviders = (monaco, client, languages = ["latex", "bibt
                         !isInSnippetSession(monaco, model)
                         ? countAllEnvironmentPairs(documentLines, position.lineNumber - 1)
                         : null;
+                    const templates = pairCounts ? Object.keys(ENVIRONMENT_TEMPLATES).flatMap((name) => {
+                        var _a, _b, _c, _d, _e;
+                        if (!name.startsWith(textBeforeCaret.slice(nameStart)))
+                            return [];
+                        const plan = planEnvironmentTemplate(lineText, position.column, name, pairCounts);
+                        if (!plan)
+                            return [];
+                        const plain = items.find((item) => item.label === name);
+                        return [{
+                                label: { label: name, description: ENVIRONMENT_TEMPLATES[name].detail },
+                                kind: (_b = (_a = monaco.languages.CompletionItemKind) === null || _a === void 0 ? void 0 : _a.Snippet) !== null && _b !== void 0 ? _b : 27,
+                                insertText: plan.snippet,
+                                insertTextRules: (_d = (_c = monaco.languages.CompletionItemInsertTextRule) === null || _c === void 0 ? void 0 : _c.InsertAsSnippet) !== null && _d !== void 0 ? _d : 4,
+                                range: new monaco.Range(position.lineNumber, plan.startColumn, position.lineNumber, plan.endColumn),
+                                filterText: name,
+                                // right below the plain name
+                                sortText: `${(_e = plain === null || plain === void 0 ? void 0 : plain.sortText) !== null && _e !== void 0 ? _e : name}~`,
+                            }];
+                    }) : [];
                     return {
-                        suggestions: items.map((item) => {
-                            var _a, _b, _c, _d, _e;
-                            const monacoItem = toMonacoCompletionItem(monaco, item, defaultRange);
-                            const name = (_c = (_b = (_a = item === null || item === void 0 ? void 0 : item.textEdit) === null || _a === void 0 ? void 0 : _a.newText) !== null && _b !== void 0 ? _b : item === null || item === void 0 ? void 0 : item.insertText) !== null && _c !== void 0 ? _c : item === null || item === void 0 ? void 0 : item.label;
-                            const accept = pairCounts && (item === null || item === void 0 ? void 0 : item.insertTextFormat) !== 2 && typeof name === "string"
-                                ? planEnvironmentAccept(lineText, position.column, name, pairCounts)
-                                : null;
-                            if (accept) {
-                                monacoItem.insertText = accept.snippet;
-                                monacoItem.insertTextRules =
-                                    (_e = (_d = monaco.languages.CompletionItemInsertTextRule) === null || _d === void 0 ? void 0 : _d.InsertAsSnippet) !== null && _e !== void 0 ? _e : 4;
-                                monacoItem.range = new monaco.Range(position.lineNumber, accept.startColumn, position.lineNumber, accept.endColumn);
-                            }
-                            // Stash the original LSP item so resolve can enrich it lazily.
-                            monacoItem._lsp = item;
-                            return monacoItem;
-                        }),
+                        suggestions: [...items.map((item) => {
+                                var _a, _b, _c, _d, _e;
+                                const monacoItem = toMonacoCompletionItem(monaco, item, defaultRange);
+                                const name = (_c = (_b = (_a = item === null || item === void 0 ? void 0 : item.textEdit) === null || _a === void 0 ? void 0 : _a.newText) !== null && _b !== void 0 ? _b : item === null || item === void 0 ? void 0 : item.insertText) !== null && _c !== void 0 ? _c : item === null || item === void 0 ? void 0 : item.label;
+                                const accept = pairCounts && (item === null || item === void 0 ? void 0 : item.insertTextFormat) !== 2 && typeof name === "string"
+                                    ? planEnvironmentAccept(lineText, position.column, name, pairCounts)
+                                    : null;
+                                if (accept) {
+                                    monacoItem.insertText = accept.snippet;
+                                    monacoItem.insertTextRules =
+                                        (_e = (_d = monaco.languages.CompletionItemInsertTextRule) === null || _d === void 0 ? void 0 : _d.InsertAsSnippet) !== null && _e !== void 0 ? _e : 4;
+                                    monacoItem.range = new monaco.Range(position.lineNumber, accept.startColumn, position.lineNumber, accept.endColumn);
+                                }
+                                // Stash the original LSP item so resolve can enrich it lazily.
+                                monacoItem._lsp = item;
+                                return monacoItem;
+                            }), ...templates],
                         incomplete: Boolean(result.isIncomplete),
                     };
                 },

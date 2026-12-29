@@ -239,6 +239,35 @@ export const planEnvironmentAccept = (
   };
 };
 
+// A second entry beside the plain name in the suggest list: the environment
+// with what a float nearly always holds, as one snippet with stops.
+export const ENVIRONMENT_TEMPLATES: Record<string, { detail: string; options: string; body: string }> = {
+  figure: {
+    detail: "\\includegraphics \\caption \\label",
+    options: "[htbp]",
+    body: "\\\\centering\n  \\\\includegraphics[${1:width=\\\\linewidth}]{$2}\n  \\\\caption{$3}\n  \\\\label{${4:fig:}}$0",
+  },
+  table: {
+    detail: "\\caption \\label tabular",
+    options: "[htbp]",
+    body: "\\\\centering\n  \\\\caption{$1}\n  \\\\label{${2:tab:}}\n  \\\\begin{tabular}{${3:lcc}}\n    $0\n  \\\\end{tabular}",
+  },
+};
+
+export const planEnvironmentTemplate = (
+  line: string,
+  caretColumn: number,
+  env: string,
+  counts: EnvironmentPairCounts
+): EnvironmentAccept | null => {
+  const template = ENVIRONMENT_TEMPLATES[env];
+  const accept = template ? planEnvironmentAccept(line, caretColumn, env, counts) : null;
+  return accept && {
+    ...accept,
+    snippet: `${env}\\}${template.options}\n  ${template.body}\n\\\\end{${env}\\}`,
+  };
+};
+
 // Enter with the caret right before the "}" of "\begin{env}" (the brace an
 // auto-close inserted) acts as at the end of the line instead of splitting
 // "\begin{env" from its brace.
@@ -339,7 +368,8 @@ export const isPartialBeginName = (before: string, suggestion: string | null): b
 export const attachEditorErgonomics = (
   monaco: Monaco,
   editor: any,
-  group: { isComposing?: boolean }
+  group: { isComposing?: boolean },
+  options: { isCommandMode?: () => boolean } = {}
 ): void => {
   const KeyCode = monaco?.KeyCode;
   const KeyMod = monaco?.KeyMod;
@@ -446,8 +476,8 @@ export const attachEditorErgonomics = (
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    if (group?.isComposing) {
-      return; // don't fight IME composition
+    if (group?.isComposing || options.isCommandMode?.()) {
+      return; // don't fight IME composition; Enter moves the cursor in Vim's normal mode
     }
     const model = editor.getModel?.();
     if (hasSeveralCursors()) {

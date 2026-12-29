@@ -8,8 +8,20 @@ const fail = (code, message, extra = {}) => Object.assign(new Error(message), { 
 const sha = value => crypto.createHash("sha256").update(value).digest("hex");
 const text = result => result.stdout.toString("utf8").replace(/\n$/, "");
 const { withProjectFileWrites } = require("./project-file-writes.cjs");
+const { mainText } = require("./main-text.cjs");
 const schema = { stage: ["paths"], unstage: ["paths"], commit: ["message"], "branch-create": ["name", "ref"], "branch-switch": ["ref"], merge: ["ref"], "resolve-stage": ["paths"], "merge-finish": ["message"], "merge-abort": [], "tag-create": ["name", "ref", "message"] };
-const titles = { stage: "コミット対象に追加", unstage: "コミット対象から外す", commit: "コミット", "branch-create": "ブランチを作成して切り替える", "branch-switch": "ブランチを切り替える", merge: "変更を取り込む", "resolve-stage": "解決済みにする", "merge-finish": "統合を完了", "merge-abort": "統合を中止", "tag-create": "タグを付ける" };
+const titles = {
+  "stage": ["Stage", "コミット対象に追加"],
+  "unstage": ["Unstage", "コミット対象から外す"],
+  "commit": ["Commit", "コミット"],
+  "branch-create": ["Create and switch to branch", "ブランチを作成して切り替える"],
+  "branch-switch": ["Switch branch", "ブランチを切り替える"],
+  "merge": ["Merge changes", "変更を取り込む"],
+  "resolve-stage": ["Mark as resolved", "解決済みにする"],
+  "merge-finish": ["Finish merge", "統合を完了"],
+  "merge-abort": ["Abort merge", "統合を中止"],
+  "tag-create": ["Add tag", "タグを付ける"],
+};
 const literalPath = value => {
   if (typeof value !== "string" || !value || value.includes("\0") || value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/.test(value) || value.split("/").some(part => !part || part === "." || part === ".." || /^\.git$/i.test(part))) throw fail("GIT_PATH_INVALID", "Choose a project file, not a folder or Git metadata.");
   return value;
@@ -182,16 +194,16 @@ class GitService {
     const details = [];
     if (plan.target) {
       const targetName = (plan.target.ref || "").replace(/^refs\/(heads|remotes|tags)\//, "") || plan.target.oid.slice(0, 12);
-      if (action === "merge") details.push(`${targetName} を ${state.branch || "HEAD"} に統合`);
-      else if (action === "tag-create") details.push(`${plan.args.name}：${targetName}（${plan.target.oid.slice(0, 12)}）`);
+      if (action === "merge") details.push(mainText(`Merge ${targetName} into ${state.branch || "HEAD"}`, `${targetName} を ${state.branch || "HEAD"} に統合`));
+      else if (action === "tag-create") details.push(mainText(`${plan.args.name}: ${targetName} (${plan.target.oid.slice(0, 12)})`, `${plan.args.name}：${targetName}（${plan.target.oid.slice(0, 12)}）`));
       else details.push(`${state.branch || "HEAD"} → ${plan.args.name || targetName}`);
     }
     if (action === "commit" || action === "merge-finish") details.push(plan.args.message);
-    if (action === "merge-abort") details.push("統合前に戻します。途中の編集は退避します。");
-    if (action === "tag-create" && !state.status.clean) details.push("未コミットの変更は含まれません。");
-    if (action === "stage" && state.status.entries.some(item => plan.paths.includes(item.path) && item.partiallyStaged)) details.push("選んだファイルの残りの変更もコミット対象に追加します。");
+    if (action === "merge-abort") details.push(mainText("Goes back to before the merge. Edits made since are set aside.", "統合前に戻します。途中の編集は退避します。"));
+    if (action === "tag-create" && !state.status.clean) details.push(mainText("Uncommitted changes are not included.", "未コミットの変更は含まれません。"));
+    if (action === "stage" && state.status.entries.some(item => plan.paths.includes(item.path) && item.partiallyStaged)) details.push(mainText("The remaining changes in the chosen files are staged as well.", "選んだファイルの残りの変更もコミット対象に追加します。"));
     this.plans.clear(); this.plans.set(planId, plan);
-    return { planId, review: { title: titles[action], details, actionLabel: titles[action], changedPaths: plan.paths } };
+    return { planId, review: { title: mainText(...titles[action]), details, actionLabel: mainText(...titles[action]), changedPaths: plan.paths } };
   }
   async verify(plan, state) {
     const expected = (condition, reason) => { if (!condition) throw fail("GIT_RESULT_UNCERTAIN", reason); };

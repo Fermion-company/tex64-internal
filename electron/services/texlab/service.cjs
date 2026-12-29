@@ -90,7 +90,7 @@ class TexlabService {
     }
     this.starting = true;
     try {
-      this.proc = spawn(this.binaryPath, [], { stdio: ["pipe", "pipe", "pipe"] });
+      this.proc = spawn(this.binaryPath, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
       this.starting = false;
       this.proc = null;

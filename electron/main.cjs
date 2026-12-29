@@ -55,6 +55,8 @@ const { TdomEngineService } = require("./services/tdom-engine.cjs");
 const { MacFileAccessService } = require("./services/mac-file-access.cjs");
 const { TexlabService } = require("./services/texlab/service.cjs");
 const { SpellService } = require("./services/spell/service.cjs");
+const { mainText, setMainTextLocale } = require("./services/main-text.cjs");
+const { createRendererRecovery } = require("./services/renderer-recovery.cjs");
 const { TerminalService } = require("./services/terminal.cjs");
 const { WorkspaceFileWatcher } = require("./services/workspace-file-watcher.cjs");
 const { AgentService } = require("./services/agent.cjs");
@@ -632,7 +634,33 @@ const createMainWindow = () => {
     mainRendererReady = true;
     flushPendingBillingCompletionLinks();
   });
-  state.mainWindow.webContents.on("render-process-gone", () => terminalService?.killAll());
+  const openedWindow = state.mainWindow;
+  const reloadPage = () => {
+    if (!openedWindow.isDestroyed()) void openedWindow.loadFile(indexPath).catch(() => {});
+  };
+  const recoverPage = createRendererRecovery({
+    reload: reloadPage,
+    // A close or quit under way takes a page that is gone as saved
+    // (prepareRendererForQuit); it must not come back.
+    isClosing: () => openedWindow.isDestroyed() || allowMainWindowClose || Boolean(mainWindowClosePromise) ||
+      quitCoordinator.getPhase() !== "idle",
+    onGivenUp: async () => {
+      const { response } = await dialog.showMessageBox({
+        type: "error",
+        message: mainText("The TeX64 window keeps closing unexpectedly.", "TeX64の画面が繰り返し停止しました。"),
+        detail: mainText("Your saved files are not affected.", "保存済みのファイルに影響はありません。"),
+        buttons: [mainText("Open Again", "もう一度開く"), mainText("Quit", "終了")],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response === 0) reloadPage();
+      else app.quit();
+    },
+  });
+  state.mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    terminalService?.killAll();
+    recoverPage(details);
+  });
 
   const aiWebPreloadPath = path.join(__dirname, "ai-web-preload.cjs");
   const pendingAiWebviewUrls = [];
@@ -1106,7 +1134,7 @@ const { GitController } = require("./services/git-controller.cjs");
 gitController = new GitController({
   workspace, state, coordinator: workspaceOperations, safeStorage,
   chooseRecoveryDestination: async ({ path: relative, side }) => {
-    const result = await dialog.showSaveDialog(state.mainWindow, { title: "復旧ファイルを保存", defaultPath: `${side}-${path.basename(relative)}` });
+    const result = await dialog.showSaveDialog(state.mainWindow, { title: mainText("Save the recovery file", "復旧ファイルを保存"), defaultPath: `${side}-${path.basename(relative)}` });
     return result.canceled ? null : result.filePath;
   },
   directory: () => path.join(app.getPath("userData"), "git-protection"),
@@ -1199,8 +1227,8 @@ ipcMain.handle("tex64:git", async (event, action, request) => {
     if (action === "choose-clone-destination") {
       gitController.validate(request);
       const name = request.name;
-      if (typeof name !== "string" || !name || name.length > 160 || /[\\/\0]/.test(name) || name === "." || name === "..") throw new Error("新しいフォルダ名を入力してください。");
-      const selected = await dialog.showOpenDialog(state.mainWindow, { title: "取得先の親フォルダ", properties: ["openDirectory", "createDirectory"] });
+      if (typeof name !== "string" || !name || name.length > 160 || /[\\/\0]/.test(name) || name === "." || name === "..") throw new Error(mainText("Enter a name for the new folder.", "新しいフォルダ名を入力してください。"));
+      const selected = await dialog.showOpenDialog(state.mainWindow, { title: mainText("Choose where to put the new folder", "取得先の親フォルダ"), properties: ["openDirectory", "createDirectory"] });
       if (selected.canceled || !selected.filePaths[0]) return { ok: true, canceled: true };
       gitController.validate(request);
       const destination = path.join(selected.filePaths[0], name);
@@ -1210,7 +1238,7 @@ ipcMain.handle("tex64:git", async (event, action, request) => {
     }
     if (action === "clone") {
       const target = gitCloneDestinations.get(request.args?.destinationId);
-      if (!target || target.workspaceId !== request.workspaceId) throw new Error("取得先を選び直してください。");
+      if (!target || target.workspaceId !== request.workspaceId) throw new Error(mainText("Choose the destination again.", "取得先を選び直してください。"));
       gitCloneDestinations.delete(request.args.destinationId);
       request = { ...request, args: { url: request.args.url, destination: target.destination } };
     }
@@ -2608,6 +2636,7 @@ const handleRendererMessage = (event, message) => {
     if (typeof message.locale === "string" && message.locale) {
       const previous = state.uiLocale;
       state.uiLocale = message.locale;
+      setMainTextLocale(message.locale);
       if (previous !== state.uiLocale) {
         installApplicationMenu();
       }
@@ -3138,6 +3167,21 @@ const handleRendererMessage = (event, message) => {
 
 };
 
+// One request that fails must not take the app with it: an error thrown here
+// would reach Electron as an uncaught one, with its error dialog, and a
+// rejected promise would go unseen.
+const dispatchRendererMessage = (event, message) => {
+  const failed = (error) => console.error(`[main] "${message?.type}" failed:`, error);
+  try {
+    const result = handleRendererMessage(event, message);
+    if (typeof result?.then === "function") return result.then(undefined, failed);
+    return result;
+  } catch (error) {
+    failed(error);
+    return undefined;
+  }
+};
+
 ipcMain.on("tex64", (event, message) => {
   if (workspaceOperations.blocked()) {
     const lease = workspaceOperations.current;
@@ -3151,14 +3195,14 @@ ipcMain.on("tex64", (event, message) => {
       }
       return;
     }
-    return workspaceOperations.run(allowedFlush ? token : null, () => handleRendererMessage(event, message));
+    return workspaceOperations.run(allowedFlush ? token : null, () => dispatchRendererMessage(event, message));
   }
   // Never replay a delayed flush after its operation finished.
   if (message?.historyToken || message?.gitToken) {
     if (message.type === "saveFile") sendToRenderer("saveResult", { ok: false, path: message.path, error: "This project save has expired. Save again." });
     return;
   }
-  handleRendererMessage(event, message);
+  dispatchRendererMessage(event, message);
 });
 
 ipcMain.on("tex64:pdf", (event, message) => {

@@ -3,6 +3,8 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const { canonicalPath } = require('./file-identity.cjs');
 const path = require('node:path');
+const { isPathWithin } = require('./path-within.cjs');
+const { mainText } = require('./main-text.cjs');
 const crypto = require('node:crypto');
 const { WorkspaceOperationCoordinator } = require('./workspace-operation.cjs');
 const { GitRunner } = require('./git-runner.cjs');
@@ -113,10 +115,10 @@ class GitController {
       const journalBoundary = this.journalFingerprint(journals);
       if (journalBoundary && journalBoundary !== this.boundaryJournals.get(session.root)) this.boundaries.set(session.root, journalBoundary);
       const pending = journals.filter(item => item.recoveryRequired && item.phase !== 'conflict');
-      if (pending.length) { op.phase = 'recovery-required'; op.error = 'Gitの中断した操作を確認してください。'; op.recoveryId = pending[0].id; this.emit(); }
+      if (pending.length) { op.phase = 'recovery-required'; op.error = mainText('Review the interrupted Git operation.', 'Gitの中断した操作を確認してください。'); op.recoveryId = pending[0].id; this.emit(); }
       else if (journals.some(item => item.phase === 'conflict')) { this.preparedRoot = root; op.phase = 'conflict'; op.conflict = true; this.emit(); }
       else { this.preparedRoot = root; this.clear(); }
-    } catch { op.phase = 'recovery-required'; op.error = 'Gitの保護データを確認できません。'; this.emit(); }
+    } catch { op.phase = 'recovery-required'; op.error = mainText('Git recovery data could not be checked.', 'Gitの保護データを確認できません。'); this.emit(); }
   }
   async begin(request) {
     this.validate(request);
@@ -147,7 +149,7 @@ class GitController {
       const full = path.join(root, relative); let content = null;
       try {
         const parent = await fs.realpath(path.dirname(full));
-        if (parent !== root && !parent.startsWith(root + path.sep)) throw fail('GIT_PATH_UNSAFE', 'An open file moved outside the project.');
+        if (!isPathWithin(root, parent)) throw fail('GIT_PATH_UNSAFE', 'An open file moved outside the project.');
         const fd = await fs.open(full, constants.O_RDONLY | constants.O_NOFOLLOW);
         try {
           const before = await fd.stat();
@@ -175,7 +177,7 @@ class GitController {
     const full = path.join(root, safePath(relative));
     try {
       const parent = await fs.realpath(path.dirname(full));
-      if (parent !== root && !parent.startsWith(root + path.sep)) throw fail('GIT_PATH_UNSAFE', 'The conflict path is outside this project.');
+      if (!isPathWithin(root, parent)) throw fail('GIT_PATH_UNSAFE', 'The conflict path is outside this project.');
       const fd = await fs.open(full, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         const before = await fd.stat(); if (!before.isFile() || before.size > 8 * 1024 * 1024) throw fail('GIT_RESOLUTION_UNSUPPORTED', 'This conflict needs an external editor.');
@@ -219,7 +221,7 @@ class GitController {
     } else {
       original = await blob(index ? { mode: index[1], oid: index[2] } : null);
       const full = path.join(session.root, relative), parent = await fs.realpath(path.dirname(full)).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-      if (parent !== null && parent !== session.root && !parent.startsWith(session.root + path.sep)) throw fail('GIT_PATH_UNSAFE', 'This file moved outside the project.');
+      if (parent !== null && !isPathWithin(session.root, parent)) throw fail('GIT_PATH_UNSAFE', 'This file moved outside the project.');
       let stat; try { stat = await fs.lstat(full); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       const algorithm = (await read(['rev-parse', '--show-object-format'])).stdout.toString('utf8').trim();
       if (!['sha1', 'sha256'].includes(algorithm)) throw fail('GIT_DIFF_UNAVAILABLE', 'Unsupported Git object format.');
@@ -300,7 +302,7 @@ class GitController {
     } catch (error) {
       op.recoveryRequired = error.code === 'GIT_RECOVERY_REQUIRED'; op.recoveryId = error.transactionId || null;
       try { await this.synchronize(op, [plan.path]); } catch { op.phase = 'syncing'; this.emit(); }
-      throw fail(error.code || 'GIT_RESOLUTION_FAILED', '競合の保存結果を確認してください。');
+      throw fail(error.code || 'GIT_RESOLUTION_FAILED', mainText('Check how the conflict was saved.', '競合の保存結果を確認してください。'));
     }
   }
   async request(action, request = {}) {
@@ -372,7 +374,7 @@ class GitController {
         op.conflict = (await session.service.status()).operation === 'merge';
         return { ...(await this.synchronize(op, result.changedPaths || [])), transaction: publicTransaction(result.transaction) };
       }
-      catch (error) { op.recoveryRequired = true; try { await this.synchronize(op); } catch { op.phase = 'syncing'; this.emit(); } throw fail(error.code || 'GIT_RECOVERY_REQUIRED', 'Gitの復旧結果を確認してください。'); }
+      catch (error) { op.recoveryRequired = true; try { await this.synchronize(op); } catch { op.phase = 'syncing'; this.emit(); } throw fail(error.code || 'GIT_RECOVERY_REQUIRED', mainText('Check the result of the Git recovery.', 'Gitの復旧結果を確認してください。')); }
     }
     const op = this.lease(request);
     if (op.conflict && !(action === 'write-resolution' || action === 'execute' || action === 'plan' && ['resolve-stage', 'merge-finish', 'merge-abort'].includes(request.action))) throw fail('GIT_CONFLICT_ACTIVE', 'Finish resolving the merge first.');
@@ -380,7 +382,7 @@ class GitController {
     if (action === 'shelve' || action === 'unshelve') {
       const tx = await this.transaction(session); op.writesWorktree = true; op.phase = 'working'; this.emit();
       try { const result = await this.mutation(() => action === 'shelve' ? tx.shelve({ planId: request.planId }) : tx.unshelve(request.id)); return { ...(await this.synchronize(op, result.changedPaths || [])), transaction: publicTransaction(result.transaction), shelveId: result.result?.shelveId || null }; }
-      catch (error) { op.recoveryRequired = error.code === 'GIT_RECOVERY_REQUIRED'; op.recoveryId = error.transactionId || null; try { await this.synchronize(op); } catch { op.phase = 'syncing'; this.emit(); } throw fail(error.code || 'GIT_PROTECTION_FAILED', '退避操作の結果を確認してください。'); }
+      catch (error) { op.recoveryRequired = error.code === 'GIT_RECOVERY_REQUIRED'; op.recoveryId = error.transactionId || null; try { await this.synchronize(op); } catch { op.phase = 'syncing'; this.emit(); } throw fail(error.code || 'GIT_PROTECTION_FAILED', mainText('Check the result of setting the changes aside.', '退避操作の結果を確認してください。')); }
     }
     if (action === 'set-author') {
       const { name, email } = request.args || {};
@@ -413,7 +415,7 @@ class GitController {
           const state = await session.service.status();
           if (!state.supported || state.operation !== 'idle' || !state.refs.some(item => item.name === localRef) || !state.refs.some(item => item.name === remoteRef)) throw fail('GIT_UPSTREAM_UNAVAILABLE', 'Fetch this remote branch before selecting it.');
           const planId = crypto.randomUUID(); this.plans.clear(); this.plans.set(planId, { token: op.id, ...this.identity(), kind: 'set-upstream', localRef, remoteRef, fingerprint: state.stateFingerprint });
-          return { plan: { planId, review: { title: '追跡先を設定', details: [localRef.slice(11) + ' → ' + remoteRef.slice(13)], actionLabel: '設定する', changedPaths: [] } } };
+          return { plan: { planId, review: { title: mainText('Set the tracked branch', '追跡先を設定'), details: [localRef.slice(11) + ' → ' + remoteRef.slice(13)], actionLabel: mainText('Set', '設定する'), changedPaths: [] } } };
         }
         const plan = await session.service.plan(request.action, request.args || {}); this.validate(request);
         this.plans.clear(); this.plans.set(plan.planId, { token: op.id, ...this.identity(), writesWorktree: ['branch-create', 'branch-switch', 'merge', 'merge-abort'].includes(request.action) });
@@ -440,7 +442,7 @@ class GitController {
         op.error = error.code || 'GIT_OPERATION_FAILED';
         op.recoveryRequired = error.code === 'GIT_RECOVERY_REQUIRED'; op.recoveryId = error.transactionId || null;
         try { await this.synchronize(op); } catch { op.phase = 'syncing'; this.emit(); }
-        throw Object.assign(fail(error.code || 'GIT_OPERATION_FAILED', 'Gitの操作結果を確認してください。編集状態を同期するまで保護を続けます。'), { causeCode: /^[A-Z0-9_]{1,64}$/.test(error.causeCode || '') ? error.causeCode : null });
+        throw Object.assign(fail(error.code || 'GIT_OPERATION_FAILED', mainText('Check the result of the Git operation. Files stay protected until the editor is in sync.', 'Gitの操作結果を確認してください。編集状態を同期するまで保護を続けます。')), { causeCode: /^[A-Z0-9_]{1,64}$/.test(error.causeCode || '') ? error.causeCode : null });
       }
     }
     const networkMethods = { connect: 'connect', fetch: 'fetch', push: 'push', 'push-tag': 'pushTag', clone: 'clone' };

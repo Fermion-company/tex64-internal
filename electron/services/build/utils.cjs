@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { isPathWithin } = require("../path-within.cjs");
 
 const isEnvMissingMessage = (message) => {
   if (!message) {
@@ -120,12 +121,7 @@ const isPathWithinRoot = (rootPath, targetPath) => {
   if (!targetPath || typeof targetPath !== "string") {
     return false;
   }
-  const rootResolved = path.resolve(rootPath);
-  const targetResolved = path.resolve(targetPath);
-  const normalize = (value) => (process.platform === "win32" ? value.toLowerCase() : value);
-  const rootNormalized = normalize(rootResolved);
-  const targetNormalized = normalize(targetResolved);
-  return targetNormalized === rootNormalized || targetNormalized.startsWith(rootNormalized + path.sep);
+  return isPathWithin(path.resolve(rootPath), path.resolve(targetPath));
 };
 
 const listRecentFiles = (dirPath, predicate, minMtimeMs) => {
@@ -330,7 +326,7 @@ const normalizeOutDir = (rootPath, outDir) => {
   }
   const resolved = path.resolve(rootPath, trimmed);
   const rootResolved = path.resolve(rootPath);
-  if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
+  if (!isPathWithin(rootResolved, resolved)) {
     return null;
   }
   let rootRealPath = null;

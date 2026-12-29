@@ -1,4 +1,8 @@
 import { uiText } from "./i18n.js";
+// What the preview engine says in its own words (tdom-engine, forkshim.js).
+const ENGINE_MESSAGES = new Set([
+    "The real-time preview needs the 64-bit LuaTeX of TeX Live 2023 or later; this TeX has the 32-bit one.",
+]);
 export const createIssuesProxy = (onUpdate) => {
     let lastIssueSnapshot = null;
     const recordIssuesSnapshot = (count, summary, status, issues) => {
@@ -30,8 +34,10 @@ export const createIssuesProxy = (onUpdate) => {
         recordIssuesSnapshot(count, summary, status, issues);
         onUpdate(count, summary, status, issues);
     };
-    const setLiveRuntimeError = (viewer, message) => {
+    const setLiveRuntimeError = (viewer, raw) => {
         var _a;
+        // TeX's own messages stay as TeX wrote them; the engine's are translated.
+        const message = raw && ENGINE_MESSAGES.has(raw) ? uiText(raw) : raw;
         if (((_a = liveErrors.get(viewer)) !== null && _a !== void 0 ? _a : null) === message)
             return;
         if (message)

@@ -2,9 +2,9 @@ import type { LspBridge } from "./lsp/lsp-client.js";
 import type { AppearanceThemePreference } from "./appearance.js";
 
 export type SpellBridge = {
-  check: (words: string[], locale?: "en" | "de") => Promise<string[]>;
-  suggest: (word: string, locale?: "en" | "de") => Promise<string[]>;
-  add: (word: string, locale?: "en" | "de") => Promise<boolean>;
+  check: (words: string[], locale?: "en" | "de" | "es") => Promise<string[]>;
+  suggest: (word: string, locale?: "en" | "de" | "es") => Promise<string[]>;
+  add: (word: string, locale?: "en" | "de" | "es") => Promise<boolean>;
 };
 
 export type CreateKind = "file" | "folder";

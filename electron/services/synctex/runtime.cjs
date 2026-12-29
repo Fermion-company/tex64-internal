@@ -1,10 +1,13 @@
 const fs = require("fs");
 const path = require("path");
-const { spawn } = require("child_process");
+const { runCapturedProcess } = require("../captured-process.cjs");
 const {
   extendTexlivePath,
   findTexCommand,
 } = require("../texlive-paths.cjs");
+
+// A jump waits for this answer; a book of a thousand pages takes a few seconds.
+const SYNCTEX_TIMEOUT_MS = 60_000;
 
 module.exports = (SynctexService) => {
   SynctexService.prototype.normalizeComparePath = function (targetPath) {
@@ -35,26 +38,7 @@ module.exports = (SynctexService) => {
   };
 
   SynctexService.prototype.runProcess = function (command, args, cwd, env) {
-    return new Promise((resolve, reject) => {
-      const proc = spawn(command, args, {
-        cwd,
-        env,
-        windowsHide: true,
-      });
-      let output = "";
-      proc.stdout.on("data", (chunk) => {
-        output += chunk.toString();
-      });
-      proc.stderr.on("data", (chunk) => {
-        output += chunk.toString();
-      });
-      proc.on("error", (err) => {
-        reject(err);
-      });
-      proc.on("close", (code) => {
-        resolve({ output, status: code ?? 1 });
-      });
-    });
+    return runCapturedProcess(command, args, { cwd, env, timeoutMs: SYNCTEX_TIMEOUT_MS });
   };
 
   SynctexService.prototype.extendPath = function (existingPath) {
