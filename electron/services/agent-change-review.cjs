@@ -1,5 +1,7 @@
 "use strict";
 
+const { mainText } = require("./main-text.cjs");
+
 // The desktop review uses applied writes and actual compile receipts. Never
 // derive an approval or a successful build from the assistant's final prose.
 const recordAppliedChange = (service, id, entry, proposal) => {
@@ -42,7 +44,7 @@ const acceptChangeReview = async (service, conversationId, expectedRunId) => {
   const meta = service.sessionMetaByConversation.get(conversationId);
   const review = meta?.changeReview;
   if (!expectedRunId || review?.runId !== expectedRunId) {
-    return { ok: false, error: "対象の変更が更新されました。最新の結果を確認してください。" };
+    return { ok: false, error: mainText("This change has been updated. Review the latest result.", "対象の変更が更新されました。最新の結果を確認してください。") };
   }
   const accepted = { ...review, accepted: true };
   meta.changeReview = accepted;
@@ -50,7 +52,7 @@ const acceptChangeReview = async (service, conversationId, expectedRunId) => {
     if (await service.persistSession(conversationId) === true) return { ok: true };
   } catch { /* Keep the card available to retry a failed save. */ }
   if (meta.changeReview === accepted) meta.changeReview = review;
-  return { ok: false, error: "採用した結果を保存できませんでした。もう一度お試しください。" };
+  return { ok: false, error: mainText("The accepted result could not be saved. Try again.", "採用した結果を保存できませんでした。もう一度お試しください。") };
 };
 
 module.exports = { acceptChangeReview, recordAppliedChange };

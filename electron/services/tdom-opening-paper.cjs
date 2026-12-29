@@ -91,6 +91,12 @@ class OpeningPaper {
     for (const [file, text] of snapshot.overlays ?? []) this.others.set(path.resolve(file), { open: text, text });
   }
 
+  // The engine is given the root of a long document without its other
+  // chapters (live-preview-window.cjs): that text is what an edit is told from.
+  windowed() {
+    if (this.source === this.snapshot.own?.source) this.source = this.snapshot.source;
+  }
+
   // `shown`: the hash of the PDF the viewer starts on (firstPaper).
   prepare(shown) {
     this.proof = typeof shown === "string" && HASH.test(shown) ? { pdf: shown } : null;

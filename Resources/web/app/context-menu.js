@@ -40,6 +40,8 @@ export const initContextMenu = (context) => {
             button.className = "context-menu-item";
             if (item.checked === undefined) {
                 button.setAttribute("role", "menuitem");
+                // Labels come in the UI language; the page's translator would redo some of them.
+                button.setAttribute("data-no-i18n", "");
                 button.textContent = item.label;
             }
             else {

@@ -16,6 +16,7 @@ import { buildPackageHoverMarkdown } from "./package-hover.js";
 import { rememberStableHoverAnchor } from "./stable-hover.js";
 import { getHoverLine, getCursorIndex } from "./utils.js";
 import { getUiLocale } from "../i18n.js";
+import { editorSettings } from "../editor-settings/editor-settings-store.js";
 export const registerHoverProvider = (monaco, deps, state) => {
     var _a;
     if (state.registered || typeof ((_a = monaco.languages) === null || _a === void 0 ? void 0 : _a.registerHoverProvider) !== "function") {
@@ -88,7 +89,10 @@ export const registerHoverProvider = (monaco, deps, state) => {
         const effectiveLine = getHoverLine(line, cursorIndex);
         if (cursorIndex >= effectiveLine.length)
             return null;
-        const mathMatch = findMathAt(model, position, cursorIndex);
+        // Off in Settings: what stands inside the formula (a \\ref, a macro) still
+        // answers below.
+        const formulaPreview = editorSettings.isEnabled("hover.formula");
+        const mathMatch = formulaPreview ? findMathAt(model, position, cursorIndex) : null;
         if (mathMatch) {
             const tokenKey = buildHoverTokenKey({
                 activePath,
@@ -327,7 +331,7 @@ export const registerHoverProvider = (monaco, deps, state) => {
                     // for figures/tables. The raw excerpt stays as source context.
                     let previewShown = false;
                     if (excerptData) {
-                        const mathLatex = extractMathEnvFromExcerpt(excerptData);
+                        const mathLatex = formulaPreview ? extractMathEnvFromExcerpt(excerptData) : null;
                         if (mathLatex) {
                             const mathHtml = buildMathPreviewHtml(mathLatex);
                             if (mathHtml) {
@@ -577,5 +581,9 @@ export const registerHoverProvider = (monaco, deps, state) => {
     });
     document.addEventListener("pointermove", trackFormulaHoverPointer, { capture: true, passive: true });
     document.addEventListener("load", typesetMathHover, true);
+    editorSettings.subscribe((change) => {
+        if (change.kind === "flag" && change.id === "hover.formula")
+            hoverResultCache.clear();
+    });
     state.registered = true;
 };

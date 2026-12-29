@@ -7,6 +7,7 @@
 import { editorSettings } from "../editor-settings/editor-settings-store.js";
 import { getUiLocale, onUiLocaleChange, uiText } from "../i18n.js";
 import { tokenizeLatexProse } from "./latex-tokenizer.js";
+import { documentLanguage, type DocumentLanguage, type SpellLocale } from "./document-language.js";
 import type { SpellBridge } from "../types.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -64,8 +65,21 @@ export class SpellChecker {
     });
   }
 
-  private getDictionaryLocale(): "en" | "de" {
-    return getUiLocale() === "de" ? "de" : "en";
+  // The dictionary for a file: the language it declares, else the one an open
+  // document declares (a chapter has no preamble of its own), else the
+  // interface's. Null when the declared language has no dictionary here.
+  private getDictionaryLocale(model: any): SpellLocale | null {
+    let declared: DocumentLanguage = documentLanguage(model.getValue());
+    if (!declared) {
+      for (const other of this.monaco.editor.getModels?.() ?? []) {
+        if (other === model || !this.isTarget(other)) continue;
+        declared = documentLanguage(other.getValue());
+        if (declared) break;
+      }
+    }
+    if (declared) return declared === "other" ? null : declared;
+    const locale = getUiLocale();
+    return locale === "de" || locale === "es" ? locale : "en";
   }
 
   private attach(model: any): void {
@@ -148,6 +162,11 @@ export class SpellChecker {
       this.clearMarkers(model);
       return;
     }
+    const locale = this.getDictionaryLocale(model);
+    if (!locale) {
+      this.clearMarkers(model);
+      return;
+    }
     const generation = this.checkGeneration;
     const versionBefore = model.getVersionId?.();
     const tokens = tokenizeLatexProse(model.getValue());
@@ -158,7 +177,7 @@ export class SpellChecker {
     const unique = Array.from(new Set(tokens.map((t) => t.word)));
     let misspelled: string[] = [];
     try {
-      misspelled = await this.bridge.check(unique, this.getDictionaryLocale());
+      misspelled = await this.bridge.check(unique, locale);
     } catch {
       return;
     }
@@ -211,7 +230,7 @@ export class SpellChecker {
       return;
     }
     try {
-      if (await this.bridge.add(word, this.getDictionaryLocale())) {
+      if (await this.bridge.add(word, this.getDictionaryLocale(model) ?? "en")) {
         this.recheckAll();
         return;
       }
@@ -235,11 +254,14 @@ export class SpellChecker {
           const versionId = model.getVersionId?.();
           const generation = this.checkGeneration;
           const markers = (context?.markers ?? []).filter((m: any) => m.source === OWNER);
-          if (markers.length === 0) {
+          const locale = this.getDictionaryLocale(model);
+          if (markers.length === 0 || !locale) {
             return { actions: [], dispose: () => {} };
           }
           const actions: any[] = [];
-          for (const marker of markers) {
+          // A selection can span hundreds of marked words, each a dictionary
+          // search in the main process: only the first few get suggestions.
+          for (const marker of markers.slice(0, 5)) {
             const wordRange = new monaco.Range(
               marker.startLineNumber,
               marker.startColumn,
@@ -249,7 +271,7 @@ export class SpellChecker {
             const word = model.getValueInRange(wordRange);
             let suggestions: string[] = [];
             try {
-              suggestions = await this.bridge.suggest(word, this.getDictionaryLocale());
+              suggestions = await this.bridge.suggest(word, locale);
             } catch {
               suggestions = [];
             }

@@ -1,4 +1,5 @@
 const { writeProjectFile } = require("../../services/project-file-writes.cjs");
+const { mainText } = require("../../services/main-text.cjs");
 const {
   looksBinary,
   MAX_EXTENDED_TEXT_FILE_BYTES,
@@ -413,22 +414,22 @@ const createWorkspaceFileHandlers = (ctx) => {
     });
     const root = ensureWorkspace();
     try {
-      if (!root || !workspaceRequestIsCurrent(root, identity)) throw new Error("プロジェクトが変更されています。");
-      if (typeof relativePath !== "string" || !relativePath.toLowerCase().endsWith(".pdf")) throw new Error("PDFを選んでください。");
+      if (!root || !workspaceRequestIsCurrent(root, identity)) throw new Error(mainText("The project has changed.", "プロジェクトが変更されています。"));
+      if (typeof relativePath !== "string" || !relativePath.toLowerCase().endsWith(".pdf")) throw new Error(mainText("Choose a PDF.", "PDFを選んでください。"));
       const rootReal = fs.realpathSync(root);
       const source = fs.realpathSync(resolveWorkspacePath(relativePath));
       const relative = path.relative(rootReal, source);
-      if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("プロジェクト外のPDFは保存できません。");
+      if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error(mainText("A PDF outside the project cannot be saved.", "プロジェクト外のPDFは保存できません。"));
       const bytes = await fs.promises.readFile(source);
-      if (!bytes.subarray(0, 1024).includes(Buffer.from("%PDF-"))) throw new Error("PDFを読み込めませんでした。");
+      if (!bytes.subarray(0, 1024).includes(Buffer.from("%PDF-"))) throw new Error(mainText("The PDF could not be read.", "PDFを読み込めませんでした。"));
       const result = await dialog.showSaveDialog(state.mainWindow, {
-        title: "PDFを保存", defaultPath: path.basename(relativePath), filters: [{ name: "PDF", extensions: ["pdf"] }],
+        title: mainText("Save PDF", "PDFを保存"), defaultPath: path.basename(relativePath), filters: [{ name: "PDF", extensions: ["pdf"] }],
       });
       if (result.canceled || !result.filePath) { reply({ ok: false, cancelled: true }); return; }
-      if (!workspaceRequestIsCurrent(root, identity)) throw new Error("プロジェクトが変更されています。");
+      if (!workspaceRequestIsCurrent(root, identity)) throw new Error(mainText("The project has changed.", "プロジェクトが変更されています。"));
       await writeProjectFile(result.filePath, bytes, { projectRoot: rootReal });
       reply({ ok: true });
-    } catch (error) { reply({ ok: false, error: error?.message || "PDFを保存できませんでした。" }); }
+    } catch (error) { reply({ ok: false, error: error?.message || mainText("The PDF could not be saved.", "PDFを保存できませんでした。") }); }
   };
 
   const handleFileBytes = async (requestId, relativePath, options = {}) => {

@@ -7,6 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { firstPaper, keptPaper, OpeningPaper } = require("../electron/services/tdom-opening-paper.cjs");
+const { TdomEngineService } = require("../electron/services/tdom-engine.cjs");
+const { LivePreviewPageLimit } = require("../electron/services/live-preview-page-limit.cjs");
 
 const digest = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
@@ -47,6 +49,27 @@ test("the kept paper is the first paper, unless the PDF beside the root is that 
   // never built, but kept
   fs.rmSync(path.join(f.project, "main.pdf"));
   assert.equal((await firstPaper(f.work, f.root)).shown, digest("built"));
+});
+
+test("a document past the page limit starts on its Build, not on the chapter Live kept", async t => {
+  const f = fixture(t);
+  const pdfPath = path.join(f.project, "main.pdf");
+  fs.writeFileSync(pdfPath, "built");
+  f.keep("chapter");
+  let pages = 201;
+  const service = new TdomEngineService({ pageLimit: new LivePreviewPageLimit({ limit: 200, countPages: async () => pages }) });
+  service.workDir = f.work;
+  const asked = { workspaceRoot: f.project, pdfPath: "main.pdf" };
+  assert.deepEqual(await service.keptFirstPaper(asked), { ok: true });
+  assert.equal((await service.firstPaper(f.root)).shown, digest("built"));
+  assert.equal(await service.keptSourceMap(pdfPath), null);
+  // a Build that brought it back under the limit
+  pages = 200;
+  fs.writeFileSync(pdfPath, "built again");
+  assert.equal((await service.keptFirstPaper(asked)).sha256, digest("chapter"));
+  // no Build paper: there is nothing to cut a chapter from
+  fs.rmSync(pdfPath);
+  assert.equal((await service.keptFirstPaper(asked)).sha256, digest("chapter"));
 });
 
 test("a paper that is not the one its name card describes is not shown", async t => {
@@ -161,4 +184,33 @@ test("a file other than the root goes with its text at the open, then with what 
   await turn();
   assert.equal(posts.at(-1).source, null, "a file that cannot be read");
   lost.stop();
+});
+
+test("a long document is told from the text the engine opens: its root, cut to the chapter", async () => {
+  const chapter = path.resolve("/p/ch/one.tex");
+  const make = () => {
+    const snapshot = { source: "whole", projectRoot: "/p", filePath: path.resolve("/p/main.tex"), overlays: new Map() };
+    const paper = new OpeningPaper(snapshot, 7, () => {}, () => "saved");
+    const posts = [];
+    paper.post = async body => { posts.push(body); return { ready: true }; };
+    snapshot.own = { source: snapshot.source, overlays: new Map() };
+    snapshot.source = "cut";
+    return { paper, posts };
+  };
+  const turn = () => new Promise(resolve => setTimeout(resolve, 5));
+  const { paper, posts } = make();
+  // (typed in the chapter before the document was cut)
+  paper.edit({ sync: 7, edits: [{ path: "ch/one.tex", full: "saved, x" }] });
+  paper.windowed();
+  await turn();
+  assert.equal(posts.at(-1).source, "cut");
+  assert.deepEqual(posts.at(-1).others, [{ path: chapter, open: "saved", text: "saved, x" }]);
+  paper.stop();
+  // the root itself typed in: its text is the user's, not the cut one's
+  const typed = make();
+  typed.paper.edit({ sync: 7, edits: [{ path: "main.tex", changes: [{ offset: 5, length: 0, text: "!" }] }] });
+  typed.paper.windowed();
+  await turn();
+  assert.equal(typed.posts.at(-1).source, "whole!");
+  typed.paper.stop();
 });

@@ -213,9 +213,15 @@ test("an owner checks its claim before use: removed from outside it claims again
   assert.equal(await first.ask("owns", { root }), true);
   assert.equal(fs.readdirSync(lockDir).length, 1);
   // Removed again and claimed by another live process before the owner looks.
-  for (const file of fs.readdirSync(lockDir)) fs.rmSync(path.join(lockDir, file), { force: true });
+  // The owner looks every 100 ms: on a busy machine it can be first, and then
+  // rightly keeps its claim, so the removal is repeated until the other is.
   const second = await start();
-  assert.equal(await second.ask("claim", { root }), true);
+  let taken = false;
+  for (let i = 0; i < 50 && !taken; i++) {
+    for (const file of fs.readdirSync(lockDir)) fs.rmSync(path.join(lockDir, file), { force: true });
+    taken = await second.ask("claim", { root });
+  }
+  assert.equal(taken, true);
   assert.equal(await first.ask("owns", { root }), false);
   await new Promise((resolve) => setTimeout(resolve, 400)); // heartbeats do not take it back
   assert.equal(await first.ask("owns", { root }), false);

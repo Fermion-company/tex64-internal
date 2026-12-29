@@ -181,6 +181,28 @@ export const planEnvironmentAccept = (line, caretColumn, env, counts) => {
         snippet: `${name}\\}\n  $0\n\\\\end{${name}\\}`,
     };
 };
+// A second entry beside the plain name in the suggest list: the environment
+// with what a float nearly always holds, as one snippet with stops.
+export const ENVIRONMENT_TEMPLATES = {
+    figure: {
+        detail: "\\includegraphics \\caption \\label",
+        options: "[htbp]",
+        body: "\\\\centering\n  \\\\includegraphics[${1:width=\\\\linewidth}]{$2}\n  \\\\caption{$3}\n  \\\\label{${4:fig:}}$0",
+    },
+    table: {
+        detail: "\\caption \\label tabular",
+        options: "[htbp]",
+        body: "\\\\centering\n  \\\\caption{$1}\n  \\\\label{${2:tab:}}\n  \\\\begin{tabular}{${3:lcc}}\n    $0\n  \\\\end{tabular}",
+    },
+};
+export const planEnvironmentTemplate = (line, caretColumn, env, counts) => {
+    const template = ENVIRONMENT_TEMPLATES[env];
+    const accept = template ? planEnvironmentAccept(line, caretColumn, env, counts) : null;
+    return accept && {
+        ...accept,
+        snippet: `${env}\\}${template.options}\n  ${template.body}\n\\\\end{${env}\\}`,
+    };
+};
 // Enter with the caret right before the "}" of "\begin{env}" (the brace an
 // auto-close inserted) acts as at the end of the line instead of splitting
 // "\begin{env" from its brace.
@@ -269,7 +291,7 @@ export const isPartialBeginName = (before, suggestion) => {
     const name = (_a = before.match(/\\begin\{([^{}\r\n]+)\}?$/)) === null || _a === void 0 ? void 0 : _a[1];
     return Boolean(name) && name !== suggestion;
 };
-export const attachEditorErgonomics = (monaco, editor, group) => {
+export const attachEditorErgonomics = (monaco, editor, group, options = {}) => {
     var _a, _b, _c;
     const KeyCode = monaco === null || monaco === void 0 ? void 0 : monaco.KeyCode;
     const KeyMod = monaco === null || monaco === void 0 ? void 0 : monaco.KeyMod;
@@ -345,23 +367,23 @@ export const attachEditorErgonomics = (monaco, editor, group) => {
         });
     });
     (_b = editor.onKeyDown) === null || _b === void 0 ? void 0 : _b.call(editor, (event) => {
-        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l;
+        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m;
         if (event.keyCode !== KeyCode.Enter) {
             return;
         }
         if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
             return;
         }
-        if (group === null || group === void 0 ? void 0 : group.isComposing) {
-            return; // don't fight IME composition
+        if ((group === null || group === void 0 ? void 0 : group.isComposing) || ((_a = options.isCommandMode) === null || _a === void 0 ? void 0 : _a.call(options))) {
+            return; // don't fight IME composition; Enter moves the cursor in Vim's normal mode
         }
-        const model = (_a = editor.getModel) === null || _a === void 0 ? void 0 : _a.call(editor);
+        const model = (_b = editor.getModel) === null || _b === void 0 ? void 0 : _b.call(editor);
         if (hasSeveralCursors()) {
-            const selections = (_c = (_b = editor.getSelections) === null || _b === void 0 ? void 0 : _b.call(editor)) !== null && _c !== void 0 ? _c : [];
+            const selections = (_d = (_c = editor.getSelections) === null || _c === void 0 ? void 0 : _c.call(editor)) !== null && _d !== void 0 ? _d : [];
             if (!model || selections.some((selection) => { var _a; return !((_a = selection.isEmpty) === null || _a === void 0 ? void 0 : _a.call(selection)); })) {
                 return;
             }
-            const primary = (_d = editor.getPosition) === null || _d === void 0 ? void 0 : _d.call(editor);
+            const primary = (_e = editor.getPosition) === null || _e === void 0 ? void 0 : _e.call(editor);
             const partial = Boolean(primary) && isPartialBeginName(model.getLineContent(primary.lineNumber).slice(0, primary.column - 1), focusedSuggestion(editor));
             const plan = planEnterAtCursors(model.getLinesContent(), selections.map((selection) => ({
                 lineNumber: selection.positionLineNumber,
@@ -372,15 +394,15 @@ export const attachEditorErgonomics = (monaco, editor, group) => {
             }
             event.preventDefault();
             event.stopPropagation();
-            (_e = editor.pushUndoStop) === null || _e === void 0 ? void 0 : _e.call(editor);
+            (_f = editor.pushUndoStop) === null || _f === void 0 ? void 0 : _f.call(editor);
             editor.executeEdits("ergo-env", plan.edits.map((edit) => ({
                 range: new monaco.Range(edit.lineNumber, edit.startColumn, edit.lineNumber, edit.endColumn),
                 text: edit.text,
             })), plan.cursors.map((cursor) => new monaco.Selection(cursor.lineNumber, cursor.column, cursor.lineNumber, cursor.column)));
-            (_f = editor.pushUndoStop) === null || _f === void 0 ? void 0 : _f.call(editor);
+            (_g = editor.pushUndoStop) === null || _g === void 0 ? void 0 : _g.call(editor);
             return;
         }
-        const pos = (_g = editor.getPosition) === null || _g === void 0 ? void 0 : _g.call(editor);
+        const pos = (_h = editor.getPosition) === null || _h === void 0 ? void 0 : _h.call(editor);
         if (!model || !pos) {
             return;
         }
@@ -417,7 +439,7 @@ export const attachEditorErgonomics = (monaco, editor, group) => {
                 event.preventDefault();
                 event.stopPropagation();
                 // Its own undo step: undo takes back the closing, not the typing.
-                (_h = editor.pushUndoStop) === null || _h === void 0 ? void 0 : _h.call(editor);
+                (_j = editor.pushUndoStop) === null || _j === void 0 ? void 0 : _j.call(editor);
                 editor.executeEdits("ergo-env", [
                     {
                         range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, line.length + 1),
@@ -428,7 +450,7 @@ export const attachEditorErgonomics = (monaco, editor, group) => {
                     lineNumber: pos.lineNumber + 1,
                     column: environment.cursorColumn,
                 });
-                (_j = editor.pushUndoStop) === null || _j === void 0 ? void 0 : _j.call(editor);
+                (_k = editor.pushUndoStop) === null || _k === void 0 ? void 0 : _k.call(editor);
                 return;
             }
         }
@@ -437,7 +459,7 @@ export const attachEditorErgonomics = (monaco, editor, group) => {
         if (beforeBrace) {
             event.preventDefault();
             event.stopPropagation();
-            (_k = editor.pushUndoStop) === null || _k === void 0 ? void 0 : _k.call(editor);
+            (_l = editor.pushUndoStop) === null || _l === void 0 ? void 0 : _l.call(editor);
             editor.executeEdits("ergo-env", [
                 {
                     range: new monaco.Range(pos.lineNumber, line.length + 1, pos.lineNumber, line.length + 1),
@@ -445,7 +467,7 @@ export const attachEditorErgonomics = (monaco, editor, group) => {
                 },
             ]);
             editor.setPosition({ lineNumber: pos.lineNumber + 1, column: indent.length + 1 });
-            (_l = editor.pushUndoStop) === null || _l === void 0 ? void 0 : _l.call(editor);
+            (_m = editor.pushUndoStop) === null || _m === void 0 ? void 0 : _m.call(editor);
         }
     });
     (_c = editor.onDidChangeCursorPosition) === null || _c === void 0 ? void 0 : _c.call(editor, (event) => {

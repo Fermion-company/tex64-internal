@@ -1,4 +1,5 @@
 const { canonicalWorkspacePath } = require("../../services/workspace.cjs");
+const { isPathWithin } = require("../../services/path-within.cjs");
 const {
   TEXT_FILE_EXTENSIONS,
   isExtendedTextFileName,
@@ -282,7 +283,7 @@ const createWorkspaceContext = (deps) => {
     }
     const resolved = path.resolve(rootPath, relativePath);
     const rootResolved = path.resolve(rootPath);
-    if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
+    if (!isPathWithin(rootResolved, resolved)) {
       throw new Error(WorkspaceError.invalidPath);
     }
     return resolved;
@@ -298,17 +299,17 @@ const createWorkspaceContext = (deps) => {
     if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
       dirPath = path.dirname(resolved);
     }
-    if (process.platform === "darwin") {
-      spawn("open", ["-a", "Terminal", dirPath]);
-      return;
-    }
-    if (process.platform === "win32") {
-      spawn("cmd.exe", ["/c", "start", "cmd.exe", "/K", `cd /d "${dirPath}"`], {
-        windowsHide: true,
-      });
-      return;
-    }
-    spawn("x-terminal-emulator", [], { cwd: dirPath });
+    // The folder is the new shell's working directory, never part of a command
+    // line: a quoted "cd" was passed on with its quotes escaped, and a folder
+    // name with a space or "&" did not survive it.
+    const child = process.platform === "darwin"
+      ? spawn("open", ["-a", "Terminal", dirPath])
+      : process.platform === "win32"
+        ? spawn("cmd.exe", ["/c", "start", "", "cmd.exe"], { cwd: dirPath, windowsHide: true })
+        : spawn("x-terminal-emulator", [], { cwd: dirPath });
+    // Without a listener, a program that cannot be started ends in the
+    // "JavaScript error occurred in the main process" dialog.
+    child.on("error", (error) => console.warn("[terminal] could not be opened:", error?.message ?? error));
   };
 
   const revealInFinder = (targetPath) => {

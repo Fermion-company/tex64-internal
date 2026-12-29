@@ -158,6 +158,7 @@ const tdomApi = {
   keptPaper: (payload) => ipcRenderer.invoke("tex64:tdom:kept-paper", payload),
   onInputsChanged: handler => onPreviewMessage("preview:inputsChanged", handler),
   onEngineExited: handler => onPreviewMessage("preview:engineExited", handler),
+  inFront: (payload) => ipcRenderer.invoke("tex64:tdom:in-front", payload),
   supersedePdf: (id) => ipcRenderer.invoke("tex64:tdom:supersede-pdf", id),
   commandAvailable: (command) => ipcRenderer.invoke("tex64:tdom:command-available", command),
   compilePdf: (payload) => ipcRenderer.invoke("tex64:tdom:compile-pdf", payload),

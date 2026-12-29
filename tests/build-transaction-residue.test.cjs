@@ -11,6 +11,7 @@ const path = require("node:path");
 const { fork } = require("node:child_process");
 const { once } = require("node:events");
 const { BuildService } = require("../electron/services/build/service.cjs");
+const { processStartTime } = require("../electron/services/workspace-window-lock.cjs");
 
 if (process.argv[2] === "killed-build") {
   // Begins a Build's transaction (and, if asked, moves the new SyncTeX in),
@@ -129,6 +130,7 @@ if (process.argv[2] === "killed-build") {
     const [dir] = residue(root);
     const record = JSON.parse(fs.readFileSync(path.join(root, dir, "transaction.json"), "utf8"));
     record.owner.pid = process.ppid;
+    record.owner.startedAt = processStartTime(process.ppid);
     fs.writeFileSync(path.join(root, dir, "transaction.json"), JSON.stringify(record));
     nextBuild(root);
     assert.deepEqual(residue(root), [dir]);

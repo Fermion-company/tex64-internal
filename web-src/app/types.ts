@@ -2,9 +2,9 @@ import type { LspBridge } from "./lsp/lsp-client.js";
 import type { AppearanceThemePreference } from "./appearance.js";
 
 export type SpellBridge = {
-  check: (words: string[], locale?: "en" | "de") => Promise<string[]>;
-  suggest: (word: string, locale?: "en" | "de") => Promise<string[]>;
-  add: (word: string, locale?: "en" | "de") => Promise<boolean>;
+  check: (words: string[], locale?: "en" | "de" | "es") => Promise<string[]>;
+  suggest: (word: string, locale?: "en" | "de" | "es") => Promise<string[]>;
+  add: (word: string, locale?: "en" | "de" | "es") => Promise<boolean>;
 };
 
 export type CreateKind = "file" | "folder";
@@ -401,8 +401,10 @@ export type TdomBridge = {
     rootFile?: string;
     buffers?: Array<{ path: string; text: string }>;
     activePath?: string;
+    activeOffset?: number;
     clientEditAtEpochMs?: number;
   }) => Promise<{ ok: boolean; url?: string; srcRev?: number; error?: string; limited?: boolean; pending?: boolean; pages?: number; windowed?: boolean }>;
+  inFront?: (payload: { sync: number; activePath: string }) => Promise<void>;
   edit?: (payload: { sync: number; edits: TdomEdit[]; clientEditAtEpochMs?: number }) =>
     Promise<{ ok: boolean; srcRev?: number; resync?: boolean; stale?: boolean; error?: string }>;
   fallbackMath?: (payload: unknown) => Promise<unknown>;

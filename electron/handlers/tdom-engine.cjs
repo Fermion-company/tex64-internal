@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("path");
+const { isPathWithin } = require("../services/path-within.cjs");
 const { isBuildEngine } = require("../services/agent-build-context.cjs");
 const { findTexCommand } = require("../services/texlive-paths.cjs");
 
@@ -92,6 +93,9 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
   });
   ipcMain.handle("tex64:tdom:push", (event, payload) => result(() => getTdomEngineService().push(payload,
     ownsMainRenderer(event) ? paper => sendToRenderer("preview:openingPaper", paper) : null)));
+  ipcMain.handle("tex64:tdom:in-front", (event, payload) => {
+    if (ownsMainRenderer(event)) getTdomEngineService().moveInFront(payload);
+  });
   ipcMain.handle("tex64:tdom:kept-paper", (event, payload) => ownsMainRenderer(event)
     ? result(() => getTdomEngineService().keptFirstPaper(payload)) : { ok: false });
   // Keystrokes: called in the order the renderer sends them, and each is on
@@ -124,7 +128,7 @@ const registerTdomEngineHandlers = ({ ipcMain, getTdomEngineService, getMainWind
     const engineRoot = typeof service.lastPath === "string" ? path.resolve(service.lastPath) : null;
     const expectedPdf = engineRoot?.replace(/\.tex$/i, ".pdf") ?? null;
     if (!engineRoot || !expectedPdf || targetPdf !== expectedPdf ||
-        !(engineRoot === path.resolve(workspaceRoot) || engineRoot.startsWith(`${path.resolve(workspaceRoot)}${path.sep}`))) {
+        !isPathWithin(path.resolve(workspaceRoot), engineRoot)) {
       return { ok: false, error: "Live preview target does not match the open document." };
     }
     pdfWindowManager.setLivePreview({

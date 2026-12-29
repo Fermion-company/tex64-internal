@@ -191,12 +191,30 @@ test("Build saves both buffers, ignores a double click, and shows the root PDF b
     };
   }, modules);
 
+  // The button tells a double click from a new order by when the user clicked
+  // (event.timeStamp, the mouse release; 500 ms), however late the click
+  // arrives. So each click here carries its own time: on a busy machine the
+  // steps between two clicks take longer than that by themselves.
+  const input = await page.context().newCDPSession(page);
+  let clickedAt = Date.now() / 1000;
+  const clickBuild = async (msAfterLastClick, clickCount = 1) => {
+    clickedAt += msAfterLastClick / 1000;
+    const box = await page.locator("#build").boundingBox();
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await input.send("Input.dispatchMouseEvent", {
+        type, x: box.x + box.width / 2, y: box.y + box.height / 2,
+        button: "left", clickCount, timestamp: clickedAt,
+      });
+    }
+  };
+
   const before = await page.evaluate(() => harness.view());
   await page.evaluate(() => harness.focusEditor());
-  await page.locator("#build").dblclick();
+  await clickBuild(0);
+  await clickBuild(100, 2);
   assert.equal(await page.evaluate(() => harness.editorFocused()), true);
   // Two distinct Chromium click events can both have detail=1.
-  await page.locator("#build").click();
+  await clickBuild(100);
   await page.keyboard.type("!");
   assert.equal(await page.evaluate(() => harness.editorLine()), "Lin!e 60");
   await page.keyboard.press("Backspace");
@@ -222,7 +240,7 @@ test("Build saves both buffers, ignores a double click, and shows the root PDF b
     return document.activeElement.id;
   }), "other");
   // A very fast Build can finish before the second click is delivered.
-  await page.locator("#build").click();
+  await clickBuild(200);
   assert.equal(await page.evaluate(() => harness.messages.filter(({ type }) => type === "build").length), 1);
   assert.equal(await page.evaluate(() => harness.lastBuilt()), "book/main.tex");
   assert.deepEqual(await page.evaluate(() => harness.opened), [
@@ -243,19 +261,17 @@ test("Build saves both buffers, ignores a double click, and shows the root PDF b
   assert.deepEqual(await page.evaluate(() => harness.view()), before);
 
   // A second source can submit while the first Build is still running.
-  await page.waitForTimeout(510);
-  await page.locator("#build").click();
+  await clickBuild(510);
   await page.waitForFunction(() => harness.messages.filter((message) => message.type === "build").length === 2);
-  await page.locator("#build").click();
+  await clickBuild(400);
   assert.equal(await page.evaluate(() => harness.messages.some((message) => message.type === "build:cancel")), false);
   await page.evaluate(() => harness.activate("slides/deck.tex"));
   assert.equal(await page.locator("#build").getAttribute("aria-label"), "Build");
-  await page.locator("#build").click();
+  await clickBuild(50);
   await page.waitForFunction(() => harness.messages.filter((message) => message.type === "build").length === 3);
   assert.equal(await page.evaluate(() => harness.messages.at(-1).mainFile), "slides/deck.tex");
   assert.equal(await page.evaluate(() => harness.messages.some((message) => message.type === "build:cancel")), false);
-  await page.waitForTimeout(510);
-  await page.locator("#build").click();
+  await clickBuild(510);
   assert.equal(await page.evaluate(() => harness.messages.at(-1).type), "build:cancel");
 
   await page.evaluate(() => {

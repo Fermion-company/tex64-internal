@@ -141,7 +141,11 @@ function coversSourceText(host, card) {
     }
     return false;
 }
-function preserveSourceClick(preview) {
+const overlapsRow = (card, row) => row.top < card.bottom && row.bottom > card.top;
+// The preview is an overlay: showing it never moves the source. Moving the
+// source took the formula away from under the pointer, which closed the
+// preview, moved the source back and opened it again.
+function placeOverSource(preview) {
     var _a, _b;
     if (!preview.isConnected)
         return;
@@ -149,27 +153,42 @@ function preserveSourceClick(preview) {
     if (!widget)
         return;
     const host = widget.closest(".editor-host");
-    const card = widget.getBoundingClientRect();
-    const surface = host === null || host === void 0 ? void 0 : host.closest(".editor-surface");
-    if (surface && host && card.width && card.height && coversSourceText(host, card)) {
-        const clearance = Math.ceil(card.bottom - surface.getBoundingClientRect().top + 4);
-        host.style.setProperty("--tex64-hover-clearance", clearance + "px");
-        preview.classList.add("tex64-hover-reserve");
-        return;
+    let card = widget.getBoundingClientRect();
+    const hoveredLine = document.elementsFromPoint(pointerX, pointerY)
+        .map((element) => element.closest(".view-line"))
+        .find((line) => line && line.closest(".monaco-editor") === widget.closest(".monaco-editor"));
+    let coversText = Boolean(host && card.width && card.height && coversSourceText(host, card));
+    if (host && coversText) {
+        // The upper corner is taken by source text: use the lower one when it is
+        // free, or when the upper one hides the line being read.
+        const row = (_a = hoveredLine === null || hoveredLine === void 0 ? void 0 : hoveredLine.getBoundingClientRect()) !== null && _a !== void 0 ? _a : null;
+        preview.classList.add("tex64-hover-low");
+        const low = widget.getBoundingClientRect();
+        const lowCovers = coversSourceText(host, low);
+        if (!lowCovers || (row && overlapsRow(card, row) && !overlapsRow(low, row))) {
+            card = low;
+            coversText = lowCovers;
+        }
+        else {
+            preview.classList.remove("tex64-hover-low");
+        }
     }
-    if (pointerX < card.left || pointerX >= card.right || pointerY < card.top || pointerY >= card.bottom)
-        return;
     if (passThroughRow) {
-        (_a = document.querySelector(".tex64-hover-over-source")) === null || _a === void 0 ? void 0 : _a.classList.remove("tex64-hover-over-source");
+        (_b = document.querySelector(".tex64-hover-over-source")) === null || _b === void 0 ? void 0 : _b.classList.remove("tex64-hover-over-source");
         passThroughRow = null;
     }
-    preview.classList.add("tex64-hover-over-source");
-    const sourceLine = (_b = document.elementFromPoint(pointerX, pointerY)) === null || _b === void 0 ? void 0 : _b.closest(".view-line");
-    if (!sourceLine || sourceLine.closest(".monaco-editor") !== widget.closest(".monaco-editor")) {
-        preview.classList.remove("tex64-hover-over-source");
+    const underPointer = pointerX >= card.left && pointerX < card.right && pointerY >= card.top && pointerY < card.bottom;
+    if (!underPointer) {
+        // A click meant for the text below goes to the text. A formula wider than
+        // the card keeps the pointer: it is scrolled there.
+        if (coversText && preview.scrollWidth <= preview.clientWidth)
+            preview.classList.add("tex64-hover-over-text");
         return;
     }
-    const line = sourceLine.getBoundingClientRect();
+    if (!hoveredLine)
+        return;
+    preview.classList.add("tex64-hover-over-source");
+    const line = hoveredLine.getBoundingClientRect();
     passThroughRow = { top: line.top, bottom: line.bottom };
 }
 // Monaco sanitizes arbitrary Markdown HTML. Once its preview image loads,
@@ -181,7 +200,7 @@ export const typesetMathHover = (event) => {
         !image.closest(".monaco-hover"))
         return;
     if (typeof katex === "undefined") {
-        requestAnimationFrame(() => preserveSourceClick(image));
+        requestAnimationFrame(() => placeOverSource(image));
         return;
     }
     const formula = document.createElement("span");
@@ -192,11 +211,11 @@ export const typesetMathHover = (event) => {
         });
     }
     catch {
-        requestAnimationFrame(() => preserveSourceClick(image));
+        requestAnimationFrame(() => placeOverSource(image));
         return;
     }
     image.replaceWith(formula);
-    requestAnimationFrame(() => preserveSourceClick(formula));
+    requestAnimationFrame(() => placeOverSource(formula));
 };
 export const buildMathPreviewHtml = (latex) => {
     const MathLiveGlobal = window.MathLive;

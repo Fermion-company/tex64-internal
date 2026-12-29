@@ -1,4 +1,4 @@
-import { getTabConfig } from "./config.js";
+import { getTabLabel } from "./config.js";
 export const initSidebarVisibility = (context, deps) => {
     const { tabs, sidebarPanels, sidebar } = context.dom;
     // Outline and History are sections of the file panel, Problems opens from
@@ -163,12 +163,11 @@ export const initSidebarVisibility = (context, deps) => {
         applyVisibility();
     };
     const buildSidebarContextMenuItems = () => primaryTabOrder.map((key) => {
-        const tabConfig = getTabConfig();
         const visible = sidebarVisibleTabs.has(key);
         const canHide = sidebarVisibleTabs.size > 1;
         return {
             type: "action",
-            label: `${visible ? "✓ " : ""}${tabConfig[key].label}`,
+            label: `${visible ? "✓ " : ""}${getTabLabel(key)}`,
             enabled: visible ? canHide : true,
             action: () => toggleSidebarTabVisibility(key),
         };

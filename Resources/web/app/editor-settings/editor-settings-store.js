@@ -23,10 +23,12 @@ export const EDITOR_FEATURES = [
     { id: "lsp.inlayHint", label: "Inlay hints", category: "Language server", default: true },
     { id: "lint.chktex", label: "ChkTeX lint", category: "Linting", default: true },
     { id: "spell.check", label: "Spell check", category: "Linting", default: true },
+    { id: "hover.formula", label: "Formula preview on hover", category: "Editing", default: true },
     { id: "ergo.itemOnEnter", label: "Auto \\item", category: "Editing", default: true },
     { id: "ergo.autoCloseEnvironment", label: "Auto-close environment", category: "Editing", default: true },
     { id: "ergo.wrapSelection", label: "Wrap selection", category: "Editing", default: true },
     { id: "ergo.typewriterScroll", label: "Typewriter scrolling", category: "Editing", default: false },
+    { id: "ergo.vim", label: "Vim key bindings", category: "Editing", default: false },
     { id: "preview.realtime", label: "Real-time preview", category: "Preview", default: true },
 ];
 const DEFAULTS = new Map(EDITOR_FEATURES.map((f) => [f.id, f.default]));

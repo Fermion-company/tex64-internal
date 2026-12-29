@@ -307,8 +307,13 @@ class TdomEngineService {
 
   // The paper a document starts on while its Live opens (tdom-opening-paper
   // firstPaper). TEX64_REOPEN_PAPER=saved: always the PDF beside the root.
-  firstPaper(rootPath) {
-    return firstPaper(this.workDir, rootPath, { preferSaved: process.env.TEX64_REOPEN_PAPER === "saved" });
+  // Past the page limit Live follows one chapter, and the paper it kept is
+  // that chapter alone, under page numbers of its own: such a document starts
+  // on its Build's PDF, whose sheets Live puts around the chapter.
+  async firstPaper(rootPath) {
+    const preferSaved = process.env.TEX64_REOPEN_PAPER === "saved" || !!await keptPaper(this.workDir, rootPath) &&
+      (await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf")))?.pages > this.pageLimit.limit;
+    return firstPaper(this.workDir, rootPath, { preferSaved });
   }
 
   // For the renderer: the kept paper's bytes when that is the one to show.
@@ -347,8 +352,19 @@ class TdomEngineService {
     const paper = await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf"));
     this.assertLifecycle(generation);
     if (!paper || paper.pages <= this.pageLimit.limit) return null;
-    const activePath = typeof payload.activePath === "string" && payload.activePath
-      ? path.resolve(snapshot.projectRoot, payload.activePath) : null;
+    // The chapter in front now, which a push still waiting in the queue may
+    // have named: opening a book in the chapter the user has left costs the
+    // whole start of the chapter they are in. That push brings the texts.
+    const inFront = this.fileInFront(snapshot, payload);
+    const files = [...new Set([inFront, payload.activePath]
+      .filter((file) => typeof file === "string" && file)
+      .map((file) => path.resolve(snapshot.projectRoot, file)))];
+    const activePath = files.length > 1 ? files : files[0] ?? null;
+    // (asked again when it changed before the open: from the push's own texts)
+    snapshot.own ??= { source: snapshot.source, overlays: new Map(snapshot.overlays) };
+    snapshot.source = snapshot.own.source;
+    snapshot.overlays = new Map(snapshot.own.overlays);
+    snapshot.windowedFor = inFront;
     this.probeRoot = rootPath;
     const plan = await this.liveWindow.plan({
       rootPath, rootText: snapshot.source, projectRoot: snapshot.projectRoot, activePath, paper,
@@ -360,6 +376,55 @@ class TdomEngineService {
       if (typeof plan.rootText === "string") snapshot.source = plan.rootText;
     }
     return plan;
+  }
+
+  // Another file came to the front while push `sync` waits for its answer.
+  moveInFront({ sync, activePath } = {}) {
+    if (this.inFront && sync === this.syncId && typeof activePath === "string") {
+      Object.assign(this.inFront, { path: activePath, offset: 0 });
+      this.leaveChapter();
+    }
+  }
+
+  // The engine is opening one chapter and a file of another came to the
+  // front: it need not lay the first one out as far as the reader's page
+  // (3.5 s for one of two pages) before it hears of the other.
+  leaveChapter() {
+    const { snapshot } = this.inFlightOpen ?? {};
+    const { sessionKey, path: file } = this.inFront ?? {};
+    if (!snapshot?.reader || sessionKey !== snapshot.sessionKey || typeof file !== "string" || !file) return false;
+    if (snapshot.left) return true;
+    const chapter = this.liveWindow.chapterOf?.(snapshot.filePath, path.resolve(snapshot.projectRoot, file));
+    if (!chapter || chapter === snapshot.reader) return false;
+    snapshot.left = true;
+    requestJson(`${this.url}/reader`, { method: "POST", body: { leave: true }, timeoutMs: 2_000 }).catch(() => {});
+    return true;
+  }
+
+  // Where the reader is in the chapter Live is about to show (its file:
+  // `snapshot.reader`): the caret, or the head of the file in front. The
+  // engine lays that page out first. The root in front is not the text the
+  // engine has of it, and shows no page of its own: the chapter's head.
+  readerPlace(snapshot) {
+    const { sessionKey, path: file, offset } = this.inFront ?? {};
+    if (!snapshot.reader || sessionKey !== snapshot.sessionKey || typeof file !== "string" || !file) return null;
+    const filePath = path.resolve(snapshot.projectRoot, file);
+    if (filePath === snapshot.filePath) return { filePath: snapshot.reader, offset: 0 };
+    return { filePath, offset: Number(offset) >= 0 ? Number(offset) : 0 };
+  }
+
+  // The caret moved, or something was typed, while the engine opens one.
+  moveReader(file, offset) {
+    const { snapshot } = this.inFlightOpen ?? {};
+    if (!this.inFront || typeof file !== "string" || !file || !(Number(offset) >= 0)) return;
+    Object.assign(this.inFront, { path: file, offset: Number(offset) });
+    if (this.leaveChapter()) return;
+    const reader = snapshot ? this.readerPlace(snapshot) : null;
+    if (reader) requestJson(`${this.url}/reader`, { method: "POST", body: reader, timeoutMs: 2_000 }).catch(() => {});
+  }
+
+  fileInFront(snapshot, payload) {
+    return this.inFront?.sessionKey === snapshot.sessionKey ? this.inFront.path : payload.activePath;
   }
 
   // The document's length is only known to the engine when no Build has left
@@ -1154,6 +1219,7 @@ class TdomEngineService {
     try {
       const paper = snapshot.paper;
       const preview = paper && paper === this.openingPaper && !paper.stopped;
+      const reader = this.readerPlace(snapshot);
       const promise = requestJson(`${this.url}/open`, {
         method: "POST",
         body: {
@@ -1164,6 +1230,8 @@ class TdomEngineService {
           ...(canonicalBuild ? { canonicalBuild } : {}),
           openRequestId: pending.requestId,
           ...(preview ? { reopen: paper.stream, reopenState: 2 } : {}),
+          ...(snapshot.book ? { book: snapshot.book } : {}),
+          ...(reader ? { reader } : {}),
           // The viewer fetches /doc separately. Older engines still return the full document.
           compactResponse: true,
         },
@@ -1267,6 +1335,8 @@ class TdomEngineService {
     this.syncId = payload.sync;
     this.streamOps += 1;
     const normalizedPath = snapshot.filePath;
+    this.inFront = { sessionKey: snapshot.sessionKey, path: payload.activePath, offset: payload.activeOffset };
+    this.leaveChapter();
     const requiresOpen = this.needsOpen(snapshot);
     this.openingPaper?.invalidate();
     this.openingPaper = null;
@@ -1307,7 +1377,7 @@ class TdomEngineService {
       snapshot.paper?.prepare(first?.shown);
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
-      const window = windowed ? await this.applyLiveWindow(snapshot, payload, generation) : null;
+      let window = windowed ? await this.applyLiveWindow(snapshot, payload, generation) : null;
       this.assertLifecycle(generation);
       if (windowed && !window?.overlays) {
         if (this.proc || this.state !== "stopped") this.stop({ keepLiveWindow: true });
@@ -1315,10 +1385,15 @@ class TdomEngineService {
         return { ok: true, limited: true, ...(length.pages ? { pages: length.pages } : {}),
           ...(window?.pending ? { pending: true } : {}) };
       }
-      if (window) snapshot.paper?.stop();
-      this.windowedPath = window ? normalizedPath : null;
-      this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
-      this.windowOuter = window?.outer ?? null;
+      // (the chapter's own sheets of the Build: what is typed while it opens is shown on them)
+      if (window?.outer) snapshot.paper?.windowed();
+      else if (window) snapshot.paper?.stop();
+      const showWindow = () => {
+        this.windowedPath = window ? normalizedPath : null;
+        this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
+        this.windowOuter = window?.outer ?? null;
+      };
+      showWindow();
       this.pageLimited = false;
       const requiresOpenNow = this.needsOpen(snapshot);
       // A Build completed while Realtime was off. On the first later open,
@@ -1378,10 +1453,13 @@ class TdomEngineService {
       // keeps a Build-owned PDF until Live presents at least this revision.
       let acceptedSrcRev = null;
       let synced = null;
+      snapshot.reader = window?.unitPath ?? null;
       if (!this.needsOpen(snapshot)) {
         trace?.marks.push(["post", Date.now()]);
+        const reader = this.readerPlace(snapshot);
         synced = await this.dispatchStream({
           resync: true,
+          ...(reader ? { reader } : {}),
           replaceOverlays: true,
           edits: [{ full: snapshot.source },
             ...[...snapshot.overlays].map(([file, text]) => ({ file, full: text }))],
@@ -1398,9 +1476,24 @@ class TdomEngineService {
         else acceptedSrcRev = synced.srcRev;
       }
       if (!synced?.ok) {
+        // The engine took a while to start: another chapter may be in front.
+        if (window && this.fileInFront(snapshot, payload) !== snapshot.windowedFor) {
+          const now = await this.applyLiveWindow(snapshot, payload, generation);
+          this.assertLifecycle(generation);
+          if (now?.overlays) {
+            window = now;
+            snapshot.reader = now.unitPath ?? null;
+          } else {
+            snapshot.source = window.rootText ?? snapshot.source;
+            for (const [filePath, text] of window.overlays) snapshot.overlays.set(filePath, text);
+          }
+          showWindow();
+        }
         // /open may bootstrap a full document. Incremental /edit below stays
         // live during Build; the engine lease suppresses only its heavy
         // canonical fallback work.
+        snapshot.book = window?.outer
+          ? { ...window.outer, chapters: this.liveWindow.chapterSheets(snapshot.filePath, window.outer) } : null;
         const opened = await this.openAfterBuildLease(snapshot);
         this.assertLifecycle(generation);
         acceptedSrcRev = opened?.srcRev;
@@ -1471,6 +1564,8 @@ class TdomEngineService {
     if (this.streamOps === 0) return this.sendEdits(payload);
     const paper = this.openingPaper;
     paper?.edit(payload);
+    const typed = Array.isArray(payload.edits) ? payload.edits.at(-1) : null;
+    this.moveReader(typed?.path, typed?.changes?.at?.(-1)?.offset);
     const opening = paper && !paper.stopped ? { stream: paper.stream, seq: paper.seq } : null;
     const opens = this.openCount;
     this.streamOps += 1;
@@ -1553,6 +1648,7 @@ class TdomEngineService {
       paper.caret(Number(payload.offset), file === filePath ? null : file);
       return { ok: true, opening: true };
     }
+    this.moveReader(payload.filePath, payload.offset);
     if (!this.isRunning() || this.state !== "ready" || !this.opened) {
       return { ok: false, error: "live preview engine is not ready" };
     }

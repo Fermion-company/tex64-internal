@@ -151,31 +151,49 @@ function coversSourceText(host: HTMLElement, card: DOMRect) {
   return false;
 }
 
-function preserveSourceClick(preview: Element) {
+const overlapsRow = (card: DOMRect, row: DOMRect) => row.top < card.bottom && row.bottom > card.top;
+
+// The preview is an overlay: showing it never moves the source. Moving the
+// source took the formula away from under the pointer, which closed the
+// preview, moved the source back and opened it again.
+function placeOverSource(preview: Element) {
   if (!preview.isConnected) return;
   const widget = preview.closest(".monaco-resizable-hover");
   if (!widget) return;
   const host = widget.closest<HTMLElement>(".editor-host");
-  const card = widget.getBoundingClientRect();
-  const surface = host?.closest(".editor-surface");
-  if (surface && host && card.width && card.height && coversSourceText(host, card)) {
-    const clearance = Math.ceil(card.bottom - surface.getBoundingClientRect().top + 4);
-    host.style.setProperty("--tex64-hover-clearance", clearance + "px");
-    preview.classList.add("tex64-hover-reserve");
-    return;
+  let card = widget.getBoundingClientRect();
+  const hoveredLine = document.elementsFromPoint(pointerX, pointerY)
+    .map((element) => element.closest(".view-line"))
+    .find((line) => line && line.closest(".monaco-editor") === widget.closest(".monaco-editor"));
+  let coversText = Boolean(host && card.width && card.height && coversSourceText(host, card));
+  if (host && coversText) {
+    // The upper corner is taken by source text: use the lower one when it is
+    // free, or when the upper one hides the line being read.
+    const row = hoveredLine?.getBoundingClientRect() ?? null;
+    preview.classList.add("tex64-hover-low");
+    const low = widget.getBoundingClientRect();
+    const lowCovers = coversSourceText(host, low);
+    if (!lowCovers || (row && overlapsRow(card, row) && !overlapsRow(low, row))) {
+      card = low;
+      coversText = lowCovers;
+    } else {
+      preview.classList.remove("tex64-hover-low");
+    }
   }
-  if (pointerX < card.left || pointerX >= card.right || pointerY < card.top || pointerY >= card.bottom) return;
   if (passThroughRow) {
     document.querySelector(".tex64-hover-over-source")?.classList.remove("tex64-hover-over-source");
     passThroughRow = null;
   }
-  preview.classList.add("tex64-hover-over-source");
-  const sourceLine = document.elementFromPoint(pointerX, pointerY)?.closest(".view-line");
-  if (!sourceLine || sourceLine.closest(".monaco-editor") !== widget.closest(".monaco-editor")) {
-    preview.classList.remove("tex64-hover-over-source");
+  const underPointer = pointerX >= card.left && pointerX < card.right && pointerY >= card.top && pointerY < card.bottom;
+  if (!underPointer) {
+    // A click meant for the text below goes to the text. A formula wider than
+    // the card keeps the pointer: it is scrolled there.
+    if (coversText && preview.scrollWidth <= preview.clientWidth) preview.classList.add("tex64-hover-over-text");
     return;
   }
-  const line = sourceLine.getBoundingClientRect();
+  if (!hoveredLine) return;
+  preview.classList.add("tex64-hover-over-source");
+  const line = hoveredLine.getBoundingClientRect();
   passThroughRow = { top: line.top, bottom: line.bottom };
 }
 
@@ -187,7 +205,7 @@ export const typesetMathHover = (event: Event) => {
   if (!(image instanceof HTMLImageElement) || !image.src.endsWith("#tex64-math") ||
       !image.closest(".monaco-hover")) return;
   if (typeof katex === "undefined") {
-    requestAnimationFrame(() => preserveSourceClick(image));
+    requestAnimationFrame(() => placeOverSource(image));
     return;
   }
   const formula = document.createElement("span");
@@ -197,11 +215,11 @@ export const typesetMathHover = (event: Event) => {
       displayMode: true, throwOnError: true, trust: false, strict: "ignore",
     });
   } catch {
-    requestAnimationFrame(() => preserveSourceClick(image));
+    requestAnimationFrame(() => placeOverSource(image));
     return;
   }
   image.replaceWith(formula);
-  requestAnimationFrame(() => preserveSourceClick(formula));
+  requestAnimationFrame(() => placeOverSource(formula));
 };
 
 export const buildMathPreviewHtml = (latex: string) => {

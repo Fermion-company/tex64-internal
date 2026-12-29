@@ -1701,6 +1701,7 @@ export const initMain = () => {
             },
         });
         const monacoSetup = initMonacoSetup(appContext, {
+            saveActiveFile: () => { void editorSession.saveCurrentFile(); },
             editorSession,
             fileTree: {
                 setTreeFocus: (focus) => fileTreeUi.setTreeFocus(focus),

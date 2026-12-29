@@ -3,12 +3,20 @@
 // source of truth and we don't thread font state through the legacy settings-ui
 // ops. Call once at startup after the DOM exists.
 
-import { editorSettings, MIN_FONT_SIZE, MAX_FONT_SIZE } from "./editor-settings-store.js";
+import { editorSettings, MIN_FONT_SIZE, MAX_FONT_SIZE, type EditorFeatureId } from "./editor-settings-store.js";
+
+// The features with an on/off switch in Settings.
+const FEATURE_SWITCHES: Array<[string, EditorFeatureId]> = [
+  ["editor-typewriter-scroll", "ergo.typewriterScroll"],
+  ["editor-formula-hover", "hover.formula"],
+  ["editor-spell-check", "spell.check"],
+  ["editor-vim-mode", "ergo.vim"],
+  ["editor-realtime-preview", "preview.realtime"],
+];
 
 export const initEditorSettingsControls = (): void => {
   const familySelect = document.getElementById("editor-font-family");
   const sizeInput = document.getElementById("editor-font-size");
-  const typewriterScrollInput = document.getElementById("editor-typewriter-scroll");
 
   if (familySelect instanceof HTMLSelectElement) {
     familySelect.value = editorSettings.getFontFamilyRaw();
@@ -28,18 +36,10 @@ export const initEditorSettingsControls = (): void => {
     });
   }
 
-  if (typewriterScrollInput instanceof HTMLInputElement) {
-    typewriterScrollInput.checked = editorSettings.isEnabled("ergo.typewriterScroll");
-    typewriterScrollInput.addEventListener("change", () => {
-      editorSettings.setFlag("ergo.typewriterScroll", typewriterScrollInput.checked);
-    });
-  }
-
-  const realtimePreviewInput = document.getElementById("editor-realtime-preview");
-  if (realtimePreviewInput instanceof HTMLInputElement) {
-    realtimePreviewInput.checked = editorSettings.isEnabled("preview.realtime");
-    realtimePreviewInput.addEventListener("change", () => {
-      editorSettings.setFlag("preview.realtime", realtimePreviewInput.checked);
-    });
-  }
+  FEATURE_SWITCHES.forEach(([inputId, feature]) => {
+    const input = document.getElementById(inputId);
+    if (!(input instanceof HTMLInputElement)) return;
+    input.checked = editorSettings.isEnabled(feature);
+    input.addEventListener("change", () => editorSettings.setFlag(feature, input.checked));
+  });
 };

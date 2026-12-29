@@ -28,6 +28,10 @@ const QUIET_MS = 90_000;
 // watched it stay quiet this long: a running owner touches it every
 // HEARTBEAT_MS, so only a suspended owner can lose it this way.
 const UNKNOWN_OWNER_MS = 30_000;
+// How often a lock seen to be let go of is tried again regardless of the wait:
+// a name that cannot be linked nor read (a stale directory listing, a dangling
+// link) looks the same each time.
+const FREED_TRIES = 20;
 // A recovery file this old belongs to no save still in progress.
 const RECOVERY_STALE_MS = 10 * 60_000;
 // A recovery file is written once, in one go, when it is created. Changed
@@ -110,13 +114,32 @@ async function readRecord(file) {
   return { owner: JSON.parse(text), mtimeMs: stat.mtimeMs };
 }
 
+// Whether a lock generation is "held", "dead" (left by an owner that is gone,
+// for good) or "changed". An owner found gone may have let go of the lock
+// first and then quit, while its record was being judged: the generation is
+// then free or already someone else's, and passing it would let two writers
+// in. An owner that is gone lets go of nothing, so a record still in place
+// after the judgement stays there.
+async function judgeGeneration(lock, { owner, mtimeMs }, ownership, wait) {
+  if (!await ownerGone(owner, { file: lock, mtimeMs }, ownership, wait)) return "held";
+  try {
+    return JSON.parse(await fs.readFile(lock, "utf8")).token === owner.token ? "dead" : "changed";
+  } catch (error) {
+    if (error.code === "ENOENT") return "changed";
+    throw error;
+  }
+}
+
 async function hasLiveRecord(hash, directory, validate, ownership, deadline) {
-  for (let generation = 0; ; generation += 1) {
+  for (let generation = 0; ;) {
     try {
       validate?.(directory);
       const file = path.join(directory, `${hash}.${generation}.lock`);
-      const { owner, mtimeMs } = await readRecord(file);
-      if (!await ownerGone(owner, { file, mtimeMs }, ownership, deadline - performance.now())) return true;
+      const record = await readRecord(file);
+      // A record that could be read a moment ago is no unreadable namespace.
+      const state = await judgeGeneration(file, record, ownership, deadline - performance.now()).catch(() => "held");
+      if (state === "held") return true;
+      if (state === "dead") generation += 1;
     } catch (error) {
       // An unreadable namespace cannot protect the write. A readable,
       // malformed record is potential contention.
@@ -133,11 +156,20 @@ async function acquire(hash, directory, deadline, validate, ownership) {
   validate?.(directory);
   let backoff = 2;
   let generation = 0;
+  // The deadline ends the wait for an owner that may still be running, and
+  // nothing else: a generation found dead, or let go of meanwhile, is followed
+  // by another try however long finding that out took. On a disk or a machine
+  // that is busy for a moment the deadline can pass first, and stopping there
+  // would report a file nobody holds as busy. A reader then opens a save that
+  // was interrupted halfway as it lies, and a save is turned away.
+  let again;
+  let freed = 0;
   try {
     // Prepare the O_EXCL record before publishing it with an exclusive link.
     // A process killed during prepare cannot leave an unreadable held lock.
     await fs.writeFile(candidate, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
     do {
+      again = false;
       const lock = path.join(directory, `${hash}.${generation}.lock`);
       try {
         await fs.link(candidate, lock);
@@ -166,6 +198,8 @@ async function acquire(hash, directory, deadline, validate, ownership) {
       } catch (error) {
         if (error.code === "ENOENT") {
           await fs.stat(candidate); // directory removal calls for a new storage probe
+          freed += 1;
+          again = freed <= FREED_TRIES;
           continue;
         }
         if (error instanceof SyntaxError) throw fileBusy(error);
@@ -173,13 +207,15 @@ async function acquire(hash, directory, deadline, validate, ownership) {
       }
       // Leave a dead generation in place. An older contender cannot unlink
       // a successor's lock after another waiter has already taken it over.
-      if (await ownerGone(record.owner, { file: lock, mtimeMs: record.mtimeMs }, ownership, deadline - performance.now())) {
-        generation += 1;
+      const state = await judgeGeneration(lock, record, ownership, deadline - performance.now());
+      if (state !== "held") {
+        if (state === "dead") generation += 1;
+        again = true;
         continue;
       }
       await delay(Math.min(backoff, Math.max(1, deadline - performance.now())));
       backoff = Math.min(backoff * 2, 30);
-    } while (performance.now() < deadline);
+    } while (again || performance.now() < deadline);
     throw fileBusy();
   } finally {
     await fs.unlink(candidate).catch(() => {});
@@ -239,7 +275,7 @@ async function withProjectFileWrites(filenames, operation, {
       return false;
     };
     let failure;
-    while (performance.now() < deadline) {
+    do {
       let blocked = false;
       // Acquiring the set probes actual writes and publication on the same
       // volume. A partial acquisition is released before trying the next one.
@@ -268,7 +304,7 @@ async function withProjectFileWrites(filenames, operation, {
         return [];
       }
       await delay(15);
-    }
+    } while (performance.now() < deadline);
     throw fileBusy();
   };
   const run = async (index) => {

@@ -3,6 +3,7 @@ const { isUtf8 } = require("node:buffer");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
+const { isPathWithin } = require("./path-within.cjs");
 const {
   withProjectFileWrites, writeProjectFile, recoverProjectFile, extractKeptCopy, isStagingName,
 } = require("./project-file-writes.cjs");
@@ -35,7 +36,7 @@ const WorkspaceError = {
   invalidName: "Invalid name.",
   invalidEncoding: "Non-UTF-8 encoding.",
   alreadyExists: "Already exists.",
-  notFound: "not found。",
+  notFound: "Not found.",
   notEmpty: "Folder is not empty.",
   invalidMove: "Invalid destination.",
   cancelled: "Cancelled.",
@@ -64,25 +65,17 @@ const canonicalWorkspacePath = (rootPath) => {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 };
 
-const isWithinPath = (rootPath, targetPath) => {
-  const relative = path.relative(rootPath, targetPath);
-  return (
-    relative === "" ||
-    (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`))
-  );
-};
-
 /**
  * Resolve the nearest existing ancestor. This covers both existing reads and
  * not-yet-created write targets: a symlink in any parent component is resolved
  * before the caller is allowed to touch the path.
  */
-const nearestExistingRealPath = (targetPath) => {
+const nearestExistingRealPath = (targetPath, realpath) => {
   let current = targetPath;
   while (true) {
     try {
       fs.lstatSync(current);
-      return realpathSync(current);
+      return realpath(current);
     } catch (error) {
       if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") {
         throw error;
@@ -236,18 +229,24 @@ class WorkspaceManager {
     const trimmed = (relativePath ?? "").trim();
     const resolved = path.resolve(this.rootPath, trimmed);
     const rootResolved = path.resolve(this.rootPath);
-    if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
+    if (!isPathWithin(rootResolved, resolved)) {
       throw new Error(WorkspaceError.invalidPath);
     }
+    const liesInRoot = (realpath) =>
+      isPathWithin(realpath(rootResolved), nearestExistingRealPath(resolved, realpath));
+    let inside = false;
     try {
-      const realRoot = realpathSync(rootResolved);
-      const realBoundary = nearestExistingRealPath(resolved);
-      if (!isWithinPath(realRoot, realBoundary)) {
-        throw new Error(WorkspaceError.invalidPath);
-      }
+      inside = liesInRoot(realpathSync);
     } catch {
-      throw new Error(WorkspaceError.invalidPath);
+      // Windows cannot name the volume of some mounted drives (cloud storage,
+      // RAM and virtual disks), and the native call then fails for every file
+      // on them. Node's own walk along the path follows links there as well.
+      // Both ends are asked again the same way: the two spell a path differently.
+      try {
+        inside = liesInRoot(fs.realpathSync);
+      } catch { /* not there, or not readable */ }
     }
+    if (!inside) throw new Error(WorkspaceError.invalidPath);
     return resolved;
   }
 
@@ -534,7 +533,7 @@ class WorkspaceManager {
     const sourcePath = path.resolve(resolvedSource);
     const destinationPath = path.resolve(resolvedDestination);
     if (stat.isDirectory()) {
-      if (destinationPath === sourcePath || destinationPath.startsWith(sourcePath + path.sep)) {
+      if (isPathWithin(sourcePath, destinationPath)) {
         throw new Error(WorkspaceError.invalidMove);
       }
     }
@@ -798,7 +797,7 @@ class WorkspaceManager {
       for (const candidate of candidates) {
         const resolvedAbs = path.resolve(baseDir, candidate);
         const rootResolved = path.resolve(this.rootPath);
-        if (resolvedAbs !== rootResolved && !resolvedAbs.startsWith(rootResolved + path.sep)) {
+        if (!isPathWithin(rootResolved, resolvedAbs)) {
           continue;
         }
         const stat = await fsp.stat(resolvedAbs).catch(() => null);

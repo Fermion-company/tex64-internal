@@ -90,7 +90,7 @@ class TexlabService {
     }
     this.starting = true;
     try {
-      this.proc = spawn(this.binaryPath, [], { stdio: ["pipe", "pipe", "pipe"] });
+      this.proc = spawn(this.binaryPath, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
       this.starting = false;
       this.proc = null;
@@ -107,6 +107,11 @@ class TexlabService {
       if (text) {
         console.warn("[texlab]", text);
       }
+    });
+    // A message still on its way when texlab stops (a crash, or the restart in
+    // send()) fails here, not in send()'s try. "exit" reports the stop itself.
+    proc.stdin.on("error", (error) => {
+      console.warn("[texlab] stdin write failed", error);
     });
     proc.on("error", (error) => {
       if (this.proc !== proc) return;

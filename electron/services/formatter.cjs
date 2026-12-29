@@ -2,7 +2,7 @@ const fs = require("fs");
 const { withProjectFileWrites, writeProjectFile } = require("./project-file-writes.cjs");
 const fsp = require("fs/promises");
 const path = require("path");
-const { spawn } = require("child_process");
+const { runCapturedProcess } = require("./captured-process.cjs");
 const {
   extendTexlivePath,
   findTexCommand,
@@ -590,6 +590,9 @@ const stripBlankLinesInMathEnv = (content, settings) => {
   return { content: result, changed };
 };
 
+// A save waits for the formatter. Past this the text is saved as it is.
+const LATEXINDENT_TIMEOUT_MS = 30_000;
+
 class FormatterService {
   extendPath(existingPath) {
     return extendTexlivePath(existingPath);
@@ -603,22 +606,7 @@ class FormatterService {
   }
 
   runProcess(command, args, cwd, env) {
-    return new Promise((resolve, reject) => {
-      const proc = spawn(command, args, { cwd, env });
-      let output = "";
-      proc.stdout.on("data", (chunk) => {
-        output += chunk.toString();
-      });
-      proc.stderr.on("data", (chunk) => {
-        output += chunk.toString();
-      });
-      proc.on("error", (err) => {
-        reject(err);
-      });
-      proc.on("close", (code) => {
-        resolve({ output, status: code ?? 1 });
-      });
-    });
+    return runCapturedProcess(command, args, { cwd, env, timeoutMs: LATEXINDENT_TIMEOUT_MS });
   }
 
   async prepareLatexindentSettings(tempDir, formatSettings) {
@@ -696,6 +684,12 @@ class FormatterService {
       formatted = await fsp.readFile(tempPath, "utf8").catch(() => null);
     }
     await safeRm(runDir);
+    // A long document can take this much. The basic formatting indents another
+    // way: using it here would rewrite the whole file.
+    if (result.timedOut) {
+      return { ok: true, content: rawContent, formatted: false,
+        warning: "latexindent did not finish in time; the file was left as it is." };
+    }
     if (result.status === 0 && formatted !== null) {
       const cleaned = stripBlankLinesInMathEnv(formatted, normalizedSettings);
       return {

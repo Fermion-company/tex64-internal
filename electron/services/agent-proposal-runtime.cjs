@@ -1,5 +1,6 @@
 const { historyBoundary, checkHistoryBoundary } = require("./agent-history-boundary.cjs");
 const path = require("path");
+const { mainText } = require("./main-text.cjs");
 const { isUtf8 } = require("node:buffer");
 const fsp = require("fs/promises");
 const { fileIdentity, relativeIdentity } = require("./file-identity.cjs");
@@ -884,7 +885,7 @@ const undoLastRunApply = async (
   if (expectedRunId !== undefined) {
     const latest = service.applyUndoStack[findLatestUndoIndex(service, targetConversationId)];
     if (!expectedRunId || latest?.runId !== expectedRunId) {
-      return { ok: false, conversationId, error: "対象の変更が更新されました。最新の結果を確認してください。" };
+      return { ok: false, conversationId, error: mainText("This change has been updated. Review the latest result.", "対象の変更が更新されました。最新の結果を確認してください。") };
     }
   }
   const anchorIndex = findLatestUndoIndex(service, targetConversationId, { requireRunId: true });

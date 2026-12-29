@@ -70,7 +70,7 @@ const isPlainTypedChange = (event) => {
     return event.isFlush !== true && Array.isArray(event.changes) && event.changes.length === 1 &&
         typeof ((_a = event.changes[0]) === null || _a === void 0 ? void 0 : _a.text) === "string" && PLAIN_TYPED_TEXT_RE.test(event.changes[0].text);
 };
-const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins)$/i;
+const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins|tikz|pgf)$/i;
 export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, showKeptPaper, closeFirstPaper, }) => {
     var _a, _b;
     // The document the live paper follows, decided like a Build: a file that is
@@ -99,6 +99,20 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         if (!body || body.index < documentClass.index)
             return false;
         return !/\\(?:begin\s*\{|part\b|chapter\b|(?:sub)*section\b|input\b|include\b)/.test(source.slice(0, documentClass.index));
+    };
+    // A chapter of a book (subfiles): its class line names the book, and
+    // main names it both a document of its own and a part of that book.
+    const subfileBook = (text) => { var _a, _b; return (_b = (_a = /^(?:[ \t]*(?:%[^\n]*)?\r?\n)*[ \t]*\\documentclass\s*\[([^\]]*)\]\s*\{subfiles\}/.exec(text.slice(0, STANDALONE_SCAN))) === null || _a === void 0 ? void 0 : _a[1].trim()) !== null && _b !== void 0 ? _b : null; };
+    // Whether `file` is the book that `chapter` names from its own folder.
+    const isBookOf = (chapter, book, file) => {
+        const parts = [];
+        for (const part of `${chapter.replace(/[^/]*$/, "")}${book}`.split("/")) {
+            if (part === "..")
+                parts.pop();
+            else if (part && part !== ".")
+                parts.push(part);
+        }
+        return parts.join("/").replace(/\.tex$/i, "") === file.replace(/^\/+/, "").replace(/\.tex$/i, "");
     };
     // The answer for a file holds until an edit lands before the point that
     // decided it (the end of its \begin{document} line, or the end of the scan).
@@ -155,8 +169,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             ? readModelText(model)
             : (_c = (_b = editor.getValue) === null || _b === void 0 ? void 0 : _b.call(editor)) !== null && _c !== void 0 ? _c : "";
     };
-    const liveRootFor = (path, isStandalone) => {
-        var _a, _b;
+    // `undefined`: main has not said yet which document the file belongs to.
+    const liveRootFor = (path, isStandalone, bookNamed) => {
+        var _a, _b, _c;
         const configuredRoot = getRootFile();
         const isTex = Boolean(path && path.toLowerCase().endsWith(".tex"));
         if (!isTex) {
@@ -187,6 +202,27 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                     ((_a = getDocumentsIncluding === null || getDocumentsIncluding === void 0 ? void 0 : getDocumentsIncluding(path)) === null || _a === void 0 ? void 0 : _a.includes(running)))
                     return running;
             }
+            // A chapter opened before its book is live follows the book, unless the
+            // chapter itself was built or chosen: on its own it reads "../book",
+            // which TeX finds neither from here nor from a Build.
+            if ((owner === undefined || owner === path) && path !== configuredRoot &&
+                (getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== path) {
+                const named = bookNamed();
+                if (named !== null && owner === undefined)
+                    return undefined;
+                const including = named !== null ? (_b = getDocumentsIncluding === null || getDocumentsIncluding === void 0 ? void 0 : getDocumentsIncluding(path)) !== null && _b !== void 0 ? _b : [] : [];
+                // The detected root comes last: with two books of the same chapter it
+                // says nothing about which of them is meant.
+                const book = [
+                    (getRootSource === null || getRootSource === void 0 ? void 0 : getRootSource()) === "manual" ? configuredRoot : null,
+                    getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget(),
+                    including.find((file) => isBookOf(path, named !== null && named !== void 0 ? named : "", file)),
+                    configuredRoot,
+                    including.length === 1 ? including[0] : null,
+                ].find((file) => file && including.includes(file));
+                if (book)
+                    return book;
+            }
             if (owner && /\.tex$/i.test(owner))
                 return owner;
             if (isStandalone())
@@ -194,7 +230,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         }
         if (configuredRoot && (getRootSource === null || getRootSource === void 0 ? void 0 : getRootSource()) === "manual")
             return configuredRoot;
-        const lastBuilt = (_b = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _b !== void 0 ? _b : null;
+        const lastBuilt = (_c = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _c !== void 0 ? _c : null;
         return configuredRoot || (lastBuilt && /\.tex$/i.test(lastBuilt) ? lastBuilt : null) || (isTex ? path : null);
     };
     const bridge = window.tex64Tdom;
@@ -428,7 +464,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         const current = currentProjectSource();
         const model = ((_e = (_d = current === null || current === void 0 ? void 0 : (_c = current.editor).getModel) === null || _d === void 0 ? void 0 : _d.call(_c)) !== null && _e !== void 0 ? _e : null);
         const workspaceRoot = getWorkspaceRoot();
-        const rootFile = liveRootFor((_f = current === null || current === void 0 ? void 0 : current.path) !== null && _f !== void 0 ? _f : null, () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""));
+        const rootFile = liveRootFor((_f = current === null || current === void 0 ? void 0 : current.path) !== null && _f !== void 0 ? _f : null, () => standaloneOf(model, () => current ? readEditorText(current.editor) : ""), () => current ? subfileBook(readEditorText(current.editor)) : null);
+        if (rootFile === undefined)
+            return null;
         if (workspaceRoot && rootFile) {
             return {
                 current,
@@ -451,6 +489,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     // Everything a full push or a whole-document compile sends: the root plus
     // every dirty buffer (clean files come from the project on disk).
     const currentSnapshot = () => {
+        var _a, _b;
         const session = currentSession();
         if (!session)
             return null;
@@ -475,6 +514,8 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
                     buffers: [...buffers].map(([path, text]) => ({ path, text })),
                     // the file in front: of a document past the Live length, its chapter is the one kept live
                     activePath: current === null || current === void 0 ? void 0 : current.path,
+                    // (and the caret in it: that page of the chapter is laid out first)
+                    activeOffset: (_b = cursorOffset((_a = current === null || current === void 0 ? void 0 : current.editor) !== null && _a !== void 0 ? _a : null)) !== null && _b !== void 0 ? _b : undefined,
                     clientEditAtEpochMs: latestInputAtEpochMs || undefined,
                 },
             };
@@ -700,6 +741,18 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         api.onDidCreateModel(watch);
         (_d = api.onWillDisposeModel) === null || _d === void 0 ? void 0 : _d.call(api, onModelDisposed);
     };
+    // The push main has not answered yet: while the engine starts, main opens
+    // the document in the chapter that is in front by then.
+    let waitingPush = null;
+    const moveWaitingPush = () => {
+        var _a, _b;
+        const session = waitingPush ? currentSession() : null;
+        const path = (_a = session === null || session === void 0 ? void 0 : session.current) === null || _a === void 0 ? void 0 : _a.path;
+        if (!waitingPush || !session || !path || session.sessionKey !== waitingPush.sessionKey || path === waitingPush.path)
+            return;
+        waitingPush.path = path;
+        void ((_b = bridge === null || bridge === void 0 ? void 0 : bridge.inFront) === null || _b === void 0 ? void 0 : _b.call(bridge, { sync: waitingPush.sync, activePath: path }));
+    };
     // One full push: the snapshot goes now, in order with the edits around it.
     const sendPush = async (snapshot, releaseBuildView) => {
         var _a;
@@ -744,6 +797,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             });
             try {
                 const pushing = bridge.push({ ...snapshot.payload, sync: pushSync });
+                waitingPush = { sync: pushSync, sessionKey: snapshot.sessionKey, path: snapshot.payload.activePath };
                 // A document being opened: where the caret stands in it goes along,
                 // and the engine makes the paragraph there ready to be typed in.
                 if (snapshot.sessionKey !== liveSessionKey)
@@ -752,6 +806,8 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             }
             finally {
                 off === null || off === void 0 ? void 0 : off();
+                if ((waitingPush === null || waitingPush === void 0 ? void 0 : waitingPush.sync) === pushSync)
+                    waitingPush = null;
                 if (openingFor === snapshot.sessionKey)
                     openingFor = null;
             }
@@ -909,6 +965,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     // ---- deciding what to send -------------------------------------------
     const pushCurrent = () => {
         var _a, _b, _c, _d;
+        moveWaitingPush();
         // Only a start in flight (or backing off) holds the push: a document past
         // the Live length compiles with the engine stopped, and asking main again
         // for it (a Build, a chapter it was still reading) is a push main answers

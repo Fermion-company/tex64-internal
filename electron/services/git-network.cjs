@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { mainText } = require('./main-text.cjs');
 const { spawn } = require('node:child_process');
 const { validateGitHubUrl, activeFilters } = require('./git-state.cjs');
 const { GitRunner } = require('./git-runner.cjs');
@@ -57,7 +58,7 @@ class GitNetwork {
     const config = await this.assertNetworkTrust(this.runner, { allowHelperOverride: true });
     const planId = crypto.randomUUID(); this.authenticationPlans.clear();
     this.authenticationPlans.set(planId, this.authenticationFingerprint(config));
-    return { planId, review: { title: 'Git の認証', details: ['既存の Git 設定は変更しません。'], actionLabel: 'GitHub 認証を使う' } };
+    return { planId, review: { title: mainText('Git sign-in', 'Git の認証'), details: [mainText('Your existing Git settings are not changed.', '既存の Git 設定は変更しません。')], actionLabel: mainText('Use GitHub sign-in', 'GitHub 認証を使う') } };
   }
   async approveAuthentication({ planId } = {}) {
     const fingerprint = this.authenticationPlans.get(planId); this.authenticationPlans.delete(planId);

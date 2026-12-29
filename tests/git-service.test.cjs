@@ -1,4 +1,5 @@
 "use strict";
+require('../electron/services/main-text.cjs').setMainTextLocale('ja');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
