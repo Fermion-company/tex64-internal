@@ -49,7 +49,7 @@ const EN_TO_JA = {
     "Every figure in this document": "この文書のすべての図",
     "Figure tools": "作図ツール",
     "Typewriter Scrolling": "固定スクロール",
-    "The real-time preview needs the 64-bit LuaTeX of TeX Live 2023 or later; this TeX has the 32-bit one.": "このパソコンのTeXは32ビット版のため、リアルタイムプレビューが使えません。TeX Live 2023以降を入れると使えます。",
+    "The real-time preview needs the 64-bit LuaTeX of TeX Live 2023 or later; this TeX has the 32-bit one.": "リアルタイムプレビューには64ビット版のTeX（TeX Live 2023以降）が必要です。このパソコンのTeXは32ビット版です。",
     "Invalid path.": "このファイルはプロジェクトの中に見つからないか、開けない場所にあります。",
     "Formula Preview on Hover": "カーソルを重ねた数式のプレビュー",
     "Spell Check": "スペルチェック",
