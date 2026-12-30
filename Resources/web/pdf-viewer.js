@@ -2624,6 +2624,13 @@ const initPdfViewer = () => {
     slideToggle.hidden = !data?.slides;
     slideToggle.setAttribute("aria-pressed", String(data?.slides?.active === true));
   };
+  const prepareSlides = () => {
+    if (isLive() && !slideToggle.hidden && slideToggle.getAttribute("aria-pressed") !== "true") {
+      postLive("prepare-slides", { page: liveToolbar.page });
+    }
+  };
+  slideToggle.addEventListener("pointerenter", prepareSlides);
+  slideToggle.addEventListener("focus", prepareSlides);
   slideToggle.addEventListener("click", () => {
     if (isLive() && !slideToggle.hidden) postLive("toggle-slides", { page: liveToolbar.page, locale: uiLocale });
   });
