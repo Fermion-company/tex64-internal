@@ -45,7 +45,7 @@ concurrency:
 
 env:
   TDOM_ENGINE_REPOSITORY: https://github.com/Fermion-company/tdom-engine.git
-  TDOM_ENGINE_COMMIT: 42bbb5cc38fce25a0d15fd5ff9a38acc4b38fa7b
+  TDOM_ENGINE_COMMIT: fb6c1ddbe1c396d50a9921a3e048a1867b925ee9
 
 jobs:
   prepare_release:
