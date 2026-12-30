@@ -726,7 +726,13 @@ const createWorkspaceFileHandlers = (ctx) => {
       // next save checks the text on disk again (project-file-writes.cjs).
       const error = caught?.code === "FILE_WRITE_BUSY" && caught.changedOnDisk === true
         ? Object.assign(new Error("The file changed on disk before this save completed. Your editor buffer was kept."), { code: "FILE_SAVE_CONFLICT" })
-        : caught;
+        // The folder itself is gone (renamed or moved by another program, a
+        // drive taken out): no path in it is valid, and that is not what the
+        // reader can act on.
+        : (caught?.code === "ENOENT" || caught?.message === WorkspaceError.invalidPath) &&
+            await fs.promises.stat(rootPath).then(() => false, (missing) => missing.code === "ENOENT")
+          ? new Error("The project folder is missing. Your editor buffer was kept.")
+          : caught;
       sendToRenderer("saveResult", {
         path: relativePath,
         ok: false,

@@ -32,6 +32,10 @@ export const describeSaveFailure = (message: string) => {
     return uiText("Another app changed the file. Your text is kept.", "ほかのアプリが書き換えました。編集中の内容は残っています。",
     );
   }
+  if (/project folder is missing/i.test(message)) {
+    return uiText("The project folder was moved or renamed. Put it back to save; your text is kept.", "プロジェクトのフォルダが見つかりません。場所と名前を元に戻すと保存できます。編集中の内容は残っています。",
+    );
+  }
   if (/edit conflict/i.test(message)) {
     return uiText("Resolve the edit conflict first.", "先に編集の競合を解決してください。");
   }
