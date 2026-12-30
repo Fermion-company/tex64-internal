@@ -14,8 +14,8 @@
 // Resources/tdom-engine to the commit release.yml pins (local-deploy-inputs.cjs),
 // so the installed app is this commit's and not what the checkout last held.
 //
-// There is no Developer ID identity on this machine, so electron-builder skips
-// signing and leaves a broken seal behind. We re-sign the bundle ad-hoc with the
+// Without a Developer ID identity on this machine, electron-builder is told not
+// to sign and leaves a broken seal behind. We sign the bundle ad-hoc with the
 // production entitlements so the installed app behaves like the shipped one.
 
 const { execFileSync, spawnSync } = require("node:child_process");
@@ -212,7 +212,12 @@ async function build() {
     log("Resources/tdom-engine already holds the pinned TDOM engine.");
   }
   log("packaging production bundle (npm run electron:pack)…");
-  runInherit("npm", ["run", "-s", "electron:pack"]);
+  // Left to itself, electron-builder signs with any certificate it finds, such
+  // as the Apple Development one of Xcode: file by file, each with a timestamp
+  // from Apple's server (11 minutes), and signBundle then replaces all of it.
+  runInherit("npm", ["run", "-s", "electron:pack"], {
+    env: hasDeveloperIdIdentity() ? process.env : { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" },
+  });
 }
 
 // ---------------------------------------------------------------- signing
