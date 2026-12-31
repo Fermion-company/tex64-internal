@@ -320,7 +320,7 @@ class TdomEngineService {
   // the paper a Build has left since.
   async fitsWhole(snapshot) {
     const paper = await this.pageLimit.paperPages(snapshot.filePath.replace(/\.tex$/i, ".pdf"));
-    return Boolean(paper) && paper.pages <= this.pageLimit.limit &&
+    return Boolean(paper) && !(await this.pageLimit.exceeds(snapshot.filePath, paper.pages)) &&
       !(await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot)).limited;
   }
 
@@ -331,7 +331,7 @@ class TdomEngineService {
   // on its Build's PDF, whose sheets Live puts around the chapter.
   async firstPaper(rootPath) {
     const preferSaved = process.env.TEX64_REOPEN_PAPER === "saved" || !!await keptPaper(this.workDir, rootPath) &&
-      (await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf")))?.pages > this.pageLimit.limit;
+      await this.pageLimit.exceeds(rootPath, (await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf")))?.pages);
     return firstPaper(this.workDir, rootPath, { preferSaved });
   }
 
@@ -473,7 +473,8 @@ class TdomEngineService {
         const current = generation === this.lifecycleGeneration && rootPath === this.lastPath &&
           this.pendingOpenRequest === null;
         const pages = Math.max(Number(status?.canonical?.pageCount) || 0, Number(status?.residentPages) || 0);
-        if (current && this.pageLimit.observe(rootPath, pages)) {
+        if (current && await this.pageLimit.observe(rootPath, pages) &&
+            generation === this.lifecycleGeneration && rootPath === this.lastPath && this.pendingOpenRequest === null) {
           this.stop();
           this.pageLimited = true;
           this.onEngineExit?.({ pageLimited: true });
@@ -778,6 +779,7 @@ class TdomEngineService {
     this.sentOuterKey = null;
     this.opened = true;
     this.lastPath = snapshot.filePath;
+    this.pageLimit.holding?.(snapshot.filePath);
     this.lastProjectRoot = snapshot.projectRoot;
     this.lastSessionKey = snapshot.sessionKey;
   }
@@ -1232,6 +1234,7 @@ class TdomEngineService {
     this.proc = null;
     this.port = null;
     this.state = "stopped";
+    this.pageLimit.released?.();
     this.forgetDocument();
     this.editAgent?.destroy();
     this.editAgent = null;
@@ -1852,6 +1855,7 @@ class TdomEngineService {
     this.proc = null;
     this.port = null;
     this.state = "stopped";
+    this.pageLimit.released?.();
     this.forgetDocument();
     this.editAgent?.destroy();
     this.editAgent = null;

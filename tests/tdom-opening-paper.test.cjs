@@ -53,6 +53,8 @@ test("the kept paper is the first paper, unless the PDF beside the root is that 
 
 test("a document past the page limit starts on its Build, not on the chapter Live kept", async t => {
   const f = fixture(t);
+  // (a book in chapters: a single file may be opened whole past 200 pages, by the memory that is free)
+  fs.writeFileSync(f.root, "\\documentclass{book}\n\\begin{document}\n\\include{a}\n\\include{b}\n\\end{document}\n");
   const pdfPath = path.join(f.project, "main.pdf");
   fs.writeFileSync(pdfPath, "built");
   f.keep("chapter");

@@ -697,7 +697,7 @@ test("a document the engine found past the length, and no Build has a paper of, 
     service.loadPersistedCanonicalBuild = async () => null;
     const push = () => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two.tex", buffers: [], fresh: true });
     assert.equal((await push()).windowed, false, "short by its text");
-    service.pageLimit.observe(path.join(dir, "book.tex"), 201);
+    await service.pageLimit.observe(path.join(dir, "book.tex"), 201);
     service.stop();
     const answer = await push();
     assert.deepEqual([answer.limited, answer.windowed, opened.length], [undefined, true, 2]);

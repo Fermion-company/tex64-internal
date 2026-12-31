@@ -17,14 +17,101 @@
  *    past the limit while Live was running. (A book in chapters that has no
  *    Build is told by its sources first: live-preview-window.cjs isLong.)
  * An engine reading stays in force until a newer Build says otherwise.
+ *
+ * Past 200 pages a document in chapter files is followed by the chapter,
+ * which opens in seconds where the whole takes minutes however much memory
+ * there is. One in a single file has no chapter to fall back to: past its
+ * limit there is no Live at all. Its limit is therefore not a fixed length
+ * but what the memory free at that moment has room for, read when the
+ * question is asked (never under the 200 pages every machine has had):
+ *  - to open: the document may take three quarters of what is free. Single
+ *    files of 170 to 800 pages opened on a 16 GB Mac took 1.3 to 4.9 GB, at
+ *    most 4 GB and 6.5 MB a page. 8 GB free is 315 pages, 10 GB 551, 16 GB
+ *    1260; under 7 GB it is the 200 pages.
+ *  - the document Live holds has already taken its share of that reading, so
+ *    it stays under the limit it was let in by; grown past it, the pages it
+ *    adds may take three quarters of what is free then.
+ *  - a document with no Build is opened before its length is known. When the
+ *    engine tells it, the document is measured as one being opened, by the
+ *    memory that was free when it was asked for.
+ *  - a document Live holds for another root is closed as this one opens: the
+ *    least such a document was seen to hold (1 GB and 1 MB a page) is counted
+ *    as free.
+ * "Free" is what can be handed out without pushing anything to swap: see
+ * readAvailableMemory.
+ * What grows with the length is the wait: a typed letter shows at once in all
+ * of them, its final page after 6 s at 200 pages, 12 s at 400, 25 s at 800.
  */
 
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
+const { execFile } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { rootUnits } = require("./live-preview-window.cjs");
 
 const LIVE_PREVIEW_PAGE_LIMIT = 200;
+const GIB = 2 ** 30;
+const MIB = 2 ** 20;
+const SHARE = 0.75;
+const OPEN_BYTES = 4 * GIB;
+const PAGE_BYTES = 6.5 * MIB;
+const HELD_BYTES = 1 * GIB;
+const HELD_PAGE_BYTES = 1 * MIB;
+const READING_FOR_MS = 3_000;
+// An engine that went down comes back for the same document within this:
+// the panes still hold its pages, which the reading counts as taken.
+const RELEASED_FOR_MS = 60_000;
+
+/**
+ * The most pages Live opens as a whole when `availableBytes` are free now.
+ * `heldPages`: what Live holds at this moment, of this document (`same`) or
+ * of the one this document takes the place of.
+ */
+const wholeDocumentPageLimit = (availableBytes, { heldPages = null, same = false } = {}) => {
+  const free = Number(availableBytes);
+  if (availableBytes === null || !Number.isFinite(free) || free < 0) return LIVE_PREVIEW_PAGE_LIMIT;
+  const held = Number.isFinite(heldPages) && heldPages >= 0 ? heldPages : null;
+  const pages = same && held !== null
+    ? held + Math.floor(free * SHARE / PAGE_BYTES)
+    : Math.floor(((free + (held === null ? 0 : HELD_BYTES + HELD_PAGE_BYTES * held)) * SHARE - OPEN_BYTES) / PAGE_BYTES);
+  return Math.max(LIVE_PREVIEW_PAGE_LIMIT, pages);
+};
+
+// The memory the system can hand out now without pushing anything to swap,
+// or null: the pages nothing uses and the file cache. Linux and Windows report
+// that. macOS reports as free only the pages nothing has touched (0.1 GB of
+// 16), and its own share of "free" memory (`memory_pressure`) also counts
+// what idle programs hold and it would have to compress or swap: on a 16 GB
+// Mac with 7.5 GB in swap that said 10 GB where 3.3 GB were free, and a
+// document and another program that took 5.5 GB grew the swap by 1.9 GB. So
+// there the pages are added up, as Activity Monitor does.
+const AVAILABLE_PAGES = ["Pages free", "Pages speculative", "Pages purgeable", "File-backed pages"];
+const availableFromVmStat = (text) => {
+  const size = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  const counts = AVAILABLE_PAGES.map((name) => Number(new RegExp(`^"?${name}"?:\\s+(\\d+)`, "m").exec(text)?.[1]));
+  return size > 0 && counts.every(Number.isFinite) ? counts.reduce((sum, count) => sum + count, 0) * size : null;
+};
+
+const readAvailableMemory = async () => {
+  try {
+    if (process.platform === "darwin") {
+      return availableFromVmStat(await new Promise((resolve, reject) => {
+        execFile("/usr/bin/vm_stat", [], { timeout: 2_000 }, (error, stdout) => error ? reject(error) : resolve(String(stdout)));
+      }));
+    }
+    if (process.platform === "linux") {
+      const kib = /^MemAvailable:\s+(\d+)/m.exec(await fs.promises.readFile("/proc/meminfo", "utf8"))?.[1];
+      return kib ? Number(kib) * 1024 : null;
+    }
+    return os.freemem();
+  } catch {
+    return null;
+  }
+};
+
+const readTextFile = (filePath) => fs.promises.readFile(filePath, "utf8");
 const MAX_PDF_BYTES = 100 * 1024 * 1024;
 
 const COUNT_TIMEOUT_MS = 10_000;
@@ -73,8 +160,17 @@ if (!isMainThread && typeof workerData?.livePreviewPageCount === "string") {
 }
 
 class LivePreviewPageLimit {
-  constructor({ limit = LIVE_PREVIEW_PAGE_LIMIT, countPages = countPdfPages, stat = fs.promises.stat } = {}) {
+  constructor({ limit = LIVE_PREVIEW_PAGE_LIMIT, available = readAvailableMemory, now = Date.now,
+    countPages = countPdfPages, stat = fs.promises.stat, readText = readTextFile } = {}) {
     this.limit = limit;
+    this.available = available;
+    this.now = now;
+    this.reading = null; // { atMs, bytes }: the last reading of the free memory
+    // The document Live was last let in for, or holds: { root, limit, pages, releasedMs }.
+    this.held = null;
+    // The document opened with no Build to tell its length: { root, free }.
+    this.asked = null;
+    this.readText = readText;
     this.countPages = countPages;
     this.stat = stat;
     this.builds = new Map(); // pdfPath -> { mtimeMs, size, pages }
@@ -136,23 +232,91 @@ class LivePreviewPageLimit {
     return count.promise;
   }
 
+  /** Whether `pages` are too many for `rootPath` to be opened as a whole. */
+  async exceeds(rootPath, pages, opened = null) {
+    if (!(pages > this.limit)) return false;
+    // A root that cannot be read is taken for one in chapters.
+    try { if (rootUnits(rootPath, await this.readText(rootPath)).length > 0) return true; }
+    catch { return true; }
+    return pages > await this.wholeLimit(rootPath, pages, opened);
+  }
+
+  availableNow() {
+    const atMs = this.now();
+    if (!this.reading || !(atMs - this.reading.atMs <= READING_FOR_MS)) {
+      this.reading = { atMs, bytes: Promise.resolve().then(() => this.available()).catch(() => null) };
+    }
+    return this.reading.bytes;
+  }
+
+  // The limit of a single file at this moment; a document within it is
+  // remembered as the one let in, so that the memory it then takes does not
+  // count against it.
+  // `opened`: the engine holds it already, opened when `opened.free` was free.
+  async wholeLimit(rootPath, pages, opened = null) {
+    if (opened) {
+      const now = await this.availableNow();
+      const free = [now, opened.free].filter((bytes) => bytes !== null && Number.isFinite(bytes));
+      const limit = Math.max(this.limit, wholeDocumentPageLimit(free.length ? Math.max(...free) : null));
+      if (pages <= limit) this.held = { root: rootPath, limit, pages, releasedMs: null };
+      return limit;
+    }
+    const holds = (held) => held?.root === rootPath &&
+      (held.releasedMs === null || this.now() - held.releasedMs <= RELEASED_FOR_MS);
+    const free = holds(this.held) && pages <= this.held.limit ? null : await this.availableNow();
+    const held = this.held;
+    const same = holds(held);
+    if (same && pages <= held.limit) {
+      held.releasedMs = null; // asked about again: it is on its way back
+      return held.limit;
+    }
+    const heldPages = same || (held && held.releasedMs === null) ? held.pages : null;
+    const limit = Math.max(this.limit, wholeDocumentPageLimit(free, { heldPages, same }));
+    if (pages <= limit) this.held = { root: rootPath, limit, pages: same ? held.pages : pages, releasedMs: null };
+    return limit;
+  }
+
+  /** Live let go of its document: the engine stopped. */
+  released() {
+    if (this.held && this.held.releasedMs === null) this.held.releasedMs = this.now();
+  }
+
+  /** The engine is given `rootPath` to open. */
+  holding(rootPath) {
+    if (this.held?.root === path.resolve(rootPath)) this.held.releasedMs = null;
+  }
+
   /** The engine reports `pages` for `rootPath`; true when that is past the limit. */
-  observe(rootPath, pages, atMs = Date.now()) {
-    if (!rootPath || !Number.isInteger(pages) || pages <= this.limit) return false;
-    this.observed.set(path.resolve(rootPath), { pages, atMs });
-    return true;
+  async observe(rootPath, pages, atMs = Date.now()) {
+    if (!rootPath || !Number.isInteger(pages)) return false;
+    const key = path.resolve(rootPath);
+    // The engine holds this document. One it tells the length of for the
+    // first time was opened unasked, and has taken some of the reading by now.
+    let opened = null;
+    if (this.held?.root === key) this.held.releasedMs = null;
+    else opened = { free: this.asked?.root === key ? await this.asked.free : null };
+    if (await this.exceeds(key, pages, opened)) {
+      this.observed.set(key, { pages, atMs });
+      return true;
+    }
+    this.held = { root: key, limit: this.held?.root === key ? this.held.limit : this.limit, pages, releasedMs: null };
+    return false;
   }
 
   async check(rootPath, cachedPaper = null) {
     if (!rootPath) return { limited: false, pages: null };
     const key = path.resolve(rootPath);
     const build = await this.buildPages(key, cachedPaper);
+    // No Build tells its length: it is opened, and measured by this reading when the engine knows.
+    if (!build && this.held?.root !== key) this.asked = { root: key, free: this.availableNow() };
     const observed = this.observed.get(key);
     if (observed && build && build.mtimeMs > observed.atMs) this.observed.delete(key);
-    else if (observed) return { limited: true, pages: observed.pages, ...(build ? {} : { unbuilt: true }) };
-    if (build && build.pages > this.limit) return { limited: true, pages: build.pages };
+    else if (observed && await this.exceeds(key, observed.pages)) {
+      return { limited: true, pages: observed.pages, ...(build ? {} : { unbuilt: true }) };
+    }
+    if (build && await this.exceeds(key, build.pages)) return { limited: true, pages: build.pages };
     return { limited: false, pages: build?.pages ?? null };
   }
 }
 
-module.exports = { LivePreviewPageLimit, LIVE_PREVIEW_PAGE_LIMIT, countPdfPages };
+module.exports = { LivePreviewPageLimit, LIVE_PREVIEW_PAGE_LIMIT, wholeDocumentPageLimit, readAvailableMemory, availableFromVmStat, countPdfPages };
