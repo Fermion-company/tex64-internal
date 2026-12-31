@@ -19,6 +19,11 @@
  * Measured on a 389-page book (16 GB Mac): the chapter alone compiles in
  * 25 s against 100 s and more for the book, and its pages break exactly as
  * in the Build.
+ *
+ * A book no Build has left a paper of would be opened whole before anyone
+ * knew its length (5 minutes and no page for a 435-page book, and then the
+ * limit). It is told by the text of its chapters (isLong), and the chapter in
+ * front starts from the headings before it until the first Build.
  */
 
 const fs = require("node:fs");
@@ -240,7 +245,7 @@ const seedText = (seed, labelsPath = null) => {
     : "";
   const counters = seed.counters.filter(([name]) => name !== "page" && /^[A-Za-z0-9@:._*-]+$/.test(name))
     .map(([name, value]) => `\\ifcsname c@${name}\\endcsname\\setcounter{${name}}{${value}}\\fi`);
-  return `${labels}\\clearpage\\setcounter{page}{${seed.page}}${counters.join("")}`;
+  return `${labels}\\clearpage\\setcounter{page}{${seed.page}}${counters.join("")}${seed.replay ?? ""}`;
 };
 
 const braceGroups = (line, from) => {
@@ -406,6 +411,108 @@ const unitIndexOf = (filePath, units, readText = readTextOrNull, rootDir = null)
   return -1;
 };
 
+// ---- a book no Build has left a paper of -----------------------------------
+// What a page takes of the source, in columns (a CJK letter has two). The
+// documents TeX Live ships with their sources take 1,000 to 2,800 a page, a
+// few with tables or bibliographies 5,900; none of more than 600,000 columns
+// is within 200 pages.
+const COLUMNS_PER_PAGE = 3_000;
+const WIDE_RE = /[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60]/g;
+const environmentsRe = (names) => new RegExp(String.raw`\\begin\s*\{(${names})\}[\s\S]*?\\end\s*\{\1\}`, "g");
+// Commands of a drawing, and text that is on no page here.
+const NO_TEXT_RE = environmentsRe("tikzpicture|pspicture|comment|filecontents\\*?");
+// Where a heading is an example of one.
+const VERBATIM_RE = environmentsRe("[vV]erbatim\\*?|lstlisting|minted|comment|filecontents\\*?");
+
+/** A file's text without its comments, with the text of the files it reads where it reads them. */
+const readWhole = (file, rootDir, readText, seen = new Set(), depth = 0) => {
+  if (depth > 4 || seen.has(file)) return "";
+  seen.add(file);
+  const text = readText(file);
+  if (typeof text !== "string") return "";
+  return text.split("\n").map(stripComment).join("\n").replace(NESTED_RE, (_, relative, name) => {
+    const child = withTexExtension((relative ?? name).trim());
+    for (const base of new Set([rootDir, path.dirname(file)])) {
+      const inner = readWhole(path.resolve(base, child), rootDir, readText, seen, depth + 1);
+      if (inner) return `\n${inner}\n`;
+    }
+    return " ";
+  });
+};
+
+/** Whether the chapters of a root hold more text than `pages` pages do. */
+const isLongText = ({ rootPath, rootText, pages, readText = readTextOrNull }) => {
+  const seen = new Set();
+  let columns = 0;
+  for (const unit of rootUnits(rootPath, rootText)) {
+    const text = readWhole(unit.filePath, path.dirname(rootPath), readText, seen).replace(NO_TEXT_RE, "");
+    columns += text.length + (text.match(WIDE_RE)?.length ?? 0);
+    if (columns > pages * COLUMNS_PER_PAGE) return true;
+  }
+  return false;
+};
+
+const NUMBERED_RE = /^[ \t]*\\(?:(part|chapter|section|subsection|subsubsection)(\*?)\s*[[{]|(appendix|frontmatter|mainmatter|backmatter)(?![A-Za-z@])|setcounter\s*\{(part|chapter|section)\}\s*\{\s*(-?\d+)\s*\})/gm;
+const ifCounter = (name, command) => `\\ifcsname c@${name}\\endcsname${command}\\fi`;
+const setTo = (name, value) => ifCounter(name, `\\setcounter{${name}}{${value}}`);
+
+// A \part of the project's own that begins the chapters anew by itself. (By
+// the counters' own list, \@addtoreset or \counterwithin, \stepcounter does.)
+const PART_RESETS_RE = /\\(?:(?:re|provide)?newcommand|(?:New|Renew|Provide|Declare)DocumentCommand|[gex]?def|cs_(?:g?set|new)\w*:Np[nx])\*?\s*\{?\s*\\@?s?part(?![A-Za-z@])[\s\S]{0,2000}?\\setcounter\s*\{chapter\}\s*\{\s*0\s*\}/;
+const partResetsChapters = (rootPath, rootText, readText) => {
+  const rootDir = path.dirname(rootPath);
+  const list = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+  const here = list(rootDir);
+  // (packages of the document's: beside the root, or in a folder there)
+  const dirs = [rootDir, ...here.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).slice(0, 50)
+    .map((entry) => path.join(rootDir, entry.name))];
+  const styles = dirs.flatMap((dir, at) => (at ? list(dir) : here)
+    .filter((entry) => /\.(?:sty|cls)$/i.test(entry.name)).map((entry) => path.join(dir, entry.name))).slice(0, 200);
+  return [rootText, ...styles.map((file) => readText(file) ?? "")]
+    .some((text) => /\\setcounter\s*\{chapter\}/.test(text) && PART_RESETS_RE.test(text.split("\n").map(stripComment).join("\n")));
+};
+
+/**
+ * What each unit starts from as far as the sources tell: the headings before
+ * it. They are counted by the document (`replay`: \stepcounter for each), for
+ * only its class knows what begins anew where: the chapters of some books do
+ * in every part. The page is not known: a unit starts on a right-hand one.
+ * `guessed` says that no Build has numbered it.
+ */
+const seedsFromHeadings = ({ units, rootPath, rootText, readText }) => {
+  const segments = rootSegments(rootText, units);
+  const rootDir = path.dirname(rootPath);
+  const seeds = new Map();
+  let steps = []; // [level, command] in the order of the book; level 0: a part
+  let main = true;
+  const resets = partResetsChapters(rootPath, rootText, readText);
+  const LEVELS = ["part", "chapter", "section", "subsection", "subsubsection"];
+  const read = (text) => [...text.replace(VERBATIM_RE, "").matchAll(NUMBERED_RE)];
+  const count = (found) => {
+    for (const [, name, star, place, counter, value] of found) {
+      if (place === "appendix") steps = [...steps.filter(([level]) => level === 0), [1, setTo("chapter", 0) + setTo("section", 0)]];
+      else if (place) main = place === "mainmatter";
+      else if (!star && (main || name !== "chapter")) {
+        const level = LEVELS.indexOf(name ?? counter);
+        // (a chapter begins the sections anew; whether a part does the chapters, the class says)
+        if (level > 0) steps = steps.filter(([before]) => before <= level);
+        steps.push([level, name ? ifCounter(name, `\\stepcounter{${name}}`) : setTo(counter, value)]);
+        if (name === "part" && resets) steps = [...steps.filter(([before]) => before === 0), [1, setTo("chapter", 0)]];
+      }
+    }
+  };
+  units.forEach((unit, at) => {
+    const before = segments[at] ? read(rootText.slice(...segments[at]).split("\n").map(stripComment).join("\n")) : [];
+    // the window sets the headings the root itself has before its chapter, but for a part's
+    count(before.filter(([, name]) => !name || name === "part"));
+    seeds.set(unit.filePath, { counters: [], page: 1, sheet: null, guessed: true,
+      replay: LEVELS.slice(0, 3).map((name) => setTo(name, 0)).join("") + steps.map(([, command]) => command).join("") });
+    count(before.filter(([, name]) => name && name !== "part"));
+    count(read(readWhole(unit.filePath, rootDir, readText)));
+  });
+  return seeds;
+};
+
 // ---- the record from the Build itself -------------------------------------
 // A Build of such a book is a whole-document run already. With these latexmk
 // arguments it writes the probe's record as it goes, and no probe is needed:
@@ -419,8 +526,9 @@ const OWN_PRETEX_RE = /pre_?tex|%P/;
 
 /**
  * Whether a Build of `rootPath` should carry the record: a LuaLaTeX book in
- * chapters whose last paper is past the Live length, and whose project does
- * not use latexmk's pretex for something of its own.
+ * chapters whose last paper is past the Live length (before the first one, a
+ * book long by its text), and whose project does not use latexmk's pretex for
+ * something of its own.
  */
 const wantsBuildRecord = async ({ projectRoot, rootPath, engine, extraArgs = [], limit, countPages, readText = readTextOrNull }) => {
   if (engine !== "lualatex" || !/\.tex$/i.test(rootPath)) return false;
@@ -433,10 +541,9 @@ const wantsBuildRecord = async ({ projectRoot, rootPath, engine, extraArgs = [],
   }
   const rootText = readText(rootPath);
   if (typeof rootText !== "string" || !rootUnits(rootPath, rootText).length) return false;
-  try {
-    const pages = await countPages(rootPath.replace(/\.tex$/i, ".pdf"));
-    return Number.isInteger(pages) && pages > limit;
-  } catch { return false; }
+  let pages = null;
+  try { pages = await countPages(rootPath.replace(/\.tex$/i, ".pdf")); } catch { /* no paper yet */ }
+  return Number.isInteger(pages) ? pages > limit : isLongText({ rootPath, rootText, pages: limit, readText });
 };
 
 const buildRecordFile = (projectRoot, rootPath) => {
@@ -522,10 +629,11 @@ class LivePreviewWindow {
   // The files are written relative to the root: a project moved, renamed or
   // copied keeps the times and sizes `paperKey` is made of. Absolute paths
   // (earlier versions wrote them) that name no unit here are another folder's.
+  // Without a `paperKey`: of whichever Build was the last.
   loadCached(projectRoot, rootPath, paperKey, units) {
     try {
       const saved = JSON.parse(fs.readFileSync(this.cacheFile(projectRoot, rootPath), "utf8"));
-      if (saved?.paperKey !== paperKey || !Array.isArray(saved.seeds)) return null;
+      if (paperKey !== null && saved?.paperKey !== paperKey || !Array.isArray(saved?.seeds)) return null;
       const rootDir = path.dirname(rootPath);
       const seeds = new Map(saved.seeds.map(([file, seed]) => [path.resolve(rootDir, file), seed]));
       if (seeds.size && !units.some((unit) => seeds.has(unit.filePath))) return null;
@@ -653,21 +761,32 @@ class LivePreviewWindow {
     })();
   }
 
+  /** Whether a root no Build has left a paper of holds more than `pages` pages, by its text. */
+  isLong({ rootPath, rootText, pages }) {
+    return isLongText({ rootPath, rootText, pages, readText: this.readText });
+  }
+
   /**
    * How to keep Live for a document past the limit.
    * @returns null when it cannot be windowed, { pending: true } while its
    * state is being read, or { overlays, unitPath } for the engine.
    * activePath: the file in front, or files in the order to ask for.
+   * unbuilt: a window is wanted where there is no paper as well. Nothing is
+   * probed for it, nor for a paper whose auxiliary files are gone (a run of
+   * the whole book without them has other pages): it starts from what the last
+   * Build said, or the headings.
    */
-  async plan({ rootPath, rootText, projectRoot, activePath = null, paper, mayProbe = true }) {
-    if (!rootPath || !projectRoot || typeof rootText !== "string" || !paper?.pages) return null;
+  async plan({ rootPath, rootText, projectRoot, activePath = null, paper, mayProbe = true, unbuilt = false }) {
+    if (!rootPath || !projectRoot || typeof rootText !== "string" || !paper?.pages && !unbuilt) return null;
     const units = rootUnits(rootPath, rootText);
     if (!units.length) return null;
-    const generation = this.generation;
-    let auxStat;
-    try { auxStat = await this.stat(rootPath.replace(/\.tex$/i, ".aux")); } catch { return null; }
-    if (generation !== this.generation) return null;
-    const paperKey = `${paper.mtimeMs}:${paper.size}:${paper.pages}:${auxStat.mtimeMs}`;
+    let paperKey = null;
+    if (paper?.pages) {
+      const generation = this.generation;
+      const auxStat = await this.stat(rootPath.replace(/\.tex$/i, ".aux")).catch(() => null);
+      if (generation !== this.generation) return null;
+      if (auxStat) paperKey = `${paper.mtimeMs}:${paper.size}:${paper.pages}:${auxStat.mtimeMs}`;
+    }
     let state = this.states.get(rootPath);
     if (!state) {
       state = { paperKey: null, seeds: null, sheets: null, probing: null, abort: null,
@@ -675,7 +794,16 @@ class LivePreviewWindow {
       state.savedUnit = state.unitPath;
       this.states.set(rootPath, state);
     }
-    if (state.paperKey !== paperKey && !state.probing) {
+    if (paperKey === null) {
+      if (units.some((unit) => !state.seeds?.has(unit.filePath))) {
+        const known = state.seeds ?? this.loadCached(projectRoot, rootPath, null, units)?.seeds;
+        const counted = seedsFromHeadings({ units, rootPath, rootText, readText: this.readText });
+        state.seeds = new Map([...counted].map(([file, seed]) => {
+          const last = known?.get(file);
+          return [file, last && !last.guessed ? last : seed];
+        }));
+      }
+    } else if (state.paperKey !== paperKey && !state.probing) {
       const cached = this.loadCached(projectRoot, rootPath, paperKey, units);
       // what the Build itself wrote down, when it carried the record
       const record = cached ? null : loadBuildRecord(projectRoot, rootPath, paper);
@@ -706,7 +834,9 @@ class LivePreviewWindow {
     const overlays = kept ? made.overlays
       : windowOverlays({ units, index, seeds: state.seeds, readText: this.readText, rootText,
         labelsPath: this.labelsFile(projectRoot, rootPath, state),
-        contents: this.contentsFor(projectRoot, rootPath, windowText, state, units, index) });
+        // (the entries are divided among the chapters by the Build's page numbers)
+        contents: units.some((unit) => state.seeds.get(unit.filePath)?.guessed) ? null
+          : this.contentsFor(projectRoot, rootPath, windowText, state, units, index) });
     if (!overlays) return state.probing ? { pending: true } : null;
     state.made = { rootText, windowText, index, seeds: state.seeds, overlays };
     state.unitPath = units[index].filePath;
@@ -715,8 +845,8 @@ class LivePreviewWindow {
       this.saveUnit(projectRoot, rootPath, state.unitPath);
     }
     // the Build paper's sheets around the chapter, while the state in hand is that paper's
-    const outer = state.paperKey === paperKey ? outerSheets({ units, index, seeds: state.seeds, paper, rootPath, rootText }) : null;
-    return { overlays, rootText: windowText, unitPath: state.unitPath, pending: Boolean(state.probing),
+    const outer = paperKey !== null && state.paperKey === paperKey ? outerSheets({ units, index, seeds: state.seeds, paper, rootPath, rootText }) : null;
+    return { overlays, rootText: windowText, unitPath: state.unitPath, pending: Boolean(state.probing), unbuilt: paperKey === null,
       // (named, so that the viewer can tell another chapter from another Build)
       outer: outer && { ...outer, chapter: unitName(rootPath, state.unitPath), counters: countersAt(state.seeds.get(state.unitPath)) } };
   }

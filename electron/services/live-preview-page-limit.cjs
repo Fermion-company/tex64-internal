@@ -14,7 +14,8 @@
  *    Build cache keeps when the output goes to another directory), before
  *    the engine is started at all;
  *  - the engine itself, for a document that has no Build yet or that grew
- *    past the limit while Live was running.
+ *    past the limit while Live was running. (A book in chapters that has no
+ *    Build is told by its sources first: live-preview-window.cjs isLong.)
  * An engine reading stays in force until a newer Build says otherwise.
  */
 
@@ -148,7 +149,7 @@ class LivePreviewPageLimit {
     const build = await this.buildPages(key, cachedPaper);
     const observed = this.observed.get(key);
     if (observed && build && build.mtimeMs > observed.atMs) this.observed.delete(key);
-    else if (observed) return { limited: true, pages: observed.pages };
+    else if (observed) return { limited: true, pages: observed.pages, ...(build ? {} : { unbuilt: true }) };
     if (build && build.pages > this.limit) return { limited: true, pages: build.pages };
     return { limited: false, pages: build?.pages ?? null };
   }

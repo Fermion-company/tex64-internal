@@ -327,12 +327,9 @@ test("a probe that broke pages differently from the Build gives no window", asyn
     assert.deepEqual(await ask(), { pending: true });
     await window.states.get(rootPath).probing;
     assert.equal(await ask(), null);
-    // a document that is one file, or has no Build beside it, is not windowed at all
+    // a document that is one file is not windowed at all
     assert.equal(await window.plan({ rootPath: path.join(dir, "tex", "one.tex"), rootText: "\\begin{document}x\\end{document}",
       projectRoot: dir, paper: { pages: 300, mtimeMs: 1, size: 1 } }), null);
-    fs.rmSync(path.join(dir, "book.aux"));
-    assert.equal(await new LivePreviewWindow({ runProbe: async () => RECORD }).plan({ rootPath,
-      rootText: fs.readFileSync(rootPath, "utf8"), projectRoot: dir, paper: { pages: 250, mtimeMs: 1, size: 10 } }), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -515,6 +512,201 @@ test("a long document that cannot be windowed, or is not ready yet, stays on its
   }
 });
 
+const UNBUILT_ROOT = String.raw`\documentclass{book}
+\begin{document}
+\frontmatter
+\include{tex/preface}
+\mainmatter
+\part{First}
+\include{tex/one}
+\include{tex/two}
+\appendix
+\include{tex/more}
+\end{document}
+`;
+const unbuiltProject = (words = 10) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tex64-window-unbuilt-"));
+  fs.mkdirSync(path.join(dir, "tex"));
+  const write = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  write("book.tex", UNBUILT_ROOT);
+  write("tex/preface.tex", "\\chapter{Preface}\n");
+  write("tex/one.tex", `\\chapter{One}\n\\section{a}\n% \\chapter{Not one}\n\\begin{verbatim}\n\\chapter{Nor this}\n\\end{verbatim}\n\\input{tex/deep}\n${"word ".repeat(words)}`);
+  write("tex/deep.tex", "\\chapter[Short]{Deep}\n");
+  write("tex/two.tex", "\\chapter*{Unnumbered}\n\\chapter{Three}\n");
+  write("tex/more.tex", "\\chapter{A}\n");
+  return dir;
+};
+
+test("a book no Build has left a paper of is long by the text of its chapters", () => {
+  const dir = unbuiltProject();
+  try {
+    const rootPath = path.join(dir, "book.tex");
+    const isLong = (rootText = UNBUILT_ROOT) => new LivePreviewWindow().isLong({ rootPath, rootText, pages: 200 });
+    const write = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+    assert.equal(isLong(), false);
+    write("tex/deep.tex", "word ".repeat(140_000));
+    assert.equal(isLong(), true, "read by a chapter");
+    assert.equal(isLong(UNBUILT_ROOT.replace("\\include{tex/one}\n", "")), false);
+    write("tex/deep.tex", "日本語の本文".repeat(55_000));
+    assert.equal(isLong(), true, "a CJK letter takes the room of two");
+    write("tex/deep.tex", "% a comment\n".repeat(80_000));
+    assert.equal(isLong(), false);
+    write("tex/deep.tex", `\\begin{tikzpicture}\n${"\\draw (0,0) -- (1,1);\n".repeat(50_000)}\\end{tikzpicture}\n`);
+    assert.equal(isLong(), false, "a drawing's commands are no text");
+    write("tex/deep.tex", "\\input{tex/one}\n");
+    assert.equal(isLong(), false, "files that read each other");
+    assert.equal(isLong("\\documentclass{book}\\begin{document}one file\\end{document}"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("without a paper a chapter starts from the headings before it, and nothing is probed", async () => {
+  const dir = unbuiltProject();
+  try {
+    const rootPath = path.join(dir, "book.tex");
+    const at = (name) => path.join(dir, "tex", `${name}.tex`);
+    const window = new LivePreviewWindow({ runProbe: () => { throw new Error("not probed"); } });
+    const ask = (name, over = {}) => window.plan({ rootPath, rootText: UNBUILT_ROOT, projectRoot: dir, activePath: at(name), paper: null, unbuilt: true, ...over });
+    assert.equal(await ask("two", { unbuilt: false }), null, "only when it is asked for");
+    const two = await ask("two");
+    assert.deepEqual([two.unitPath, two.pending, two.unbuilt, two.outer], [at("two"), false, true, null]);
+    const seed = two.overlays.get(at("one"));
+    // the class counts: \\stepcounter begins anew what the class says
+    const steps = (text) => [...text.matchAll(/\\(stepcounter|setcounter)\{(\w+)\}(?:\{(\d+)\})?/g)].map((m) => m[1] === "stepcounter" ? m[2] : `${m[2]}=${m[3]}`);
+    const none = ["page=1", "part=0", "chapter=0", "section=0"];
+    assert.deepEqual(steps(seed), [...none, "part", "chapter", "chapter"], "the preface, the comment and the listing are not counted");
+    assert.deepEqual(steps((await ask("more")).overlays.get(at("two"))), [...none, "part", "chapter=0", "section=0"], "an appendix counts anew");
+    assert.equal((await ask("preface")).overlays.has(at("preface")), false);
+    // a paper whose auxiliary files were cleaned away
+    const cleaned = await ask("two", { paper: { pages: 250, mtimeMs: 1, size: 10 }, unbuilt: false });
+    assert.deepEqual([cleaned.unbuilt, cleaned.outer, cleaned.overlays.get(at("one"))], [true, null, seed]);
+    // a chapter added to the root while its window is up
+    fs.writeFileSync(at("new"), "\\chapter{New}\n");
+    const grown = await ask("new", { rootText: UNBUILT_ROOT.replace("\\appendix", "\\include{tex/new}\n\\appendix") });
+    assert.deepEqual(steps(grown.overlays.get(at("two"))), [...none, "part", "chapter", "chapter", "chapter"]);
+    // a \\part of the project's own that begins the chapters anew by itself
+    fs.mkdirSync(path.join(dir, "styles"));
+    const own = (text) => fs.writeFileSync(path.join(dir, "styles", "own.sty"), text);
+    const twoParts = UNBUILT_ROOT.replace("\\include{tex/two}", "\\part{Second}\n\\include{tex/two}").replace("\\appendix\n", "");
+    const again = async () => steps((await new LivePreviewWindow().plan({ rootPath, rootText: twoParts, projectRoot: dir,
+      activePath: at("more"), paper: null, unbuilt: true })).overlays.get(at("two")));
+    own("\\newcommand{\\other}{\\setcounter{chapter}{0}}\n% \\renewcommand{\\part}{\\setcounter{chapter}{0}}\n");
+    assert.deepEqual(await again(), [...none, "part", "chapter", "chapter", "part", "chapter"]);
+    own("\\RenewDocumentCommand{\\part}{ m m }{%\n  \\refstepcounter{part}%\n  \\setcounter{chapter}{0}%\n}\n");
+    assert.deepEqual(await again(), [...none, "part", "part", "chapter=0", "chapter"]);
+    // sections as units, and headings of the root's own: the window sets those before its unit itself
+    const article = "\\documentclass{article}\n\\begin{document}\n\\section{Own}\n\\input{tex/s1}\n\\section{Next}\n\\input{tex/s2}\n\\input{tex/s3}\n\\end{document}\n";
+    for (const name of ["s1", "s2", "s3"]) fs.writeFileSync(at(name), "\\subsection{x}\n\\subsection{y}\n");
+    const parts = new LivePreviewWindow();
+    const askArticle = (name) => parts.plan({ rootPath, rootText: article, projectRoot: dir, activePath: at(name), paper: null, unbuilt: true });
+    assert.deepEqual(steps((await askArticle("s2")).overlays.get(at("s1"))), [...none, "section", "subsection", "subsection"]);
+    assert.deepEqual(steps((await askArticle("s3")).overlays.get(at("s2"))), [...none, "section", "section", "subsection", "subsection"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a book whose paper was deleted keeps the numbers of the Build before", async () => {
+  const dir = project();
+  try {
+    const rootPath = path.join(dir, "book.tex");
+    const rootText = fs.readFileSync(rootPath, "utf8");
+    const two = path.join(dir, "tex", "two.tex");
+    const paper = { pages: 250, mtimeMs: 1, size: 10 };
+    const ask = (window, over) => window.plan({ rootPath, rootText, projectRoot: dir, activePath: two, ...over });
+    const built = new LivePreviewWindow({ runProbe: async () => RECORD });
+    await ask(built, { paper });
+    await built.states.get(rootPath).probing;
+    await ask(built, { paper });
+    const seedOf = (plan) => plan.overlays.get(path.join(dir, "tex", "one.tex"));
+    assert.match(seedOf(await ask(built, { paper: null, unbuilt: true })), /\\setcounter\{page\}\{91\}/, "while Live runs");
+    const later = new LivePreviewWindow({ runProbe: () => { throw new Error("not probed"); } });
+    const plan = await ask(later, { paper: null, unbuilt: true });
+    assert.match(seedOf(plan), /\\setcounter\{page\}\{91\}.*\\setcounter\{chapter\}\{1\}/);
+    assert.equal(plan.outer, null, "there is no paper to show around it");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a long book without a paper is opened in the chapter in front, not whole, until a Build says how long it is", async () => {
+  const dir = unbuiltProject(140_000);
+  try {
+    const at = (name) => path.join(dir, "tex", `${name}.tex`);
+    let pages = 250;
+    const { service, opened, edits } = windowedService(dir, { plan: () => null });
+    service.pageLimit = new LivePreviewPageLimit({ countPages: async () => pages });
+    service.liveWindow = new LivePreviewWindow({ runProbe: () => new Promise(() => {}) });
+    let sync = 0;
+    const push = (extra = {}) => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two.tex", buffers: [], sync: ++sync, ...extra });
+    const type = () => service.edit({ sync, edits: [{ path: "tex/two.tex", changes: [{ offset: 0, length: 0, text: "x" }] }] });
+    const answer = await push({ fresh: true });
+    assert.deepEqual([answer.ok, answer.limited, answer.windowed], [true, undefined, true]);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].overlays.get(at("more")), "");
+    assert.equal(opened[0].overlays.get(at("one")).match(/\\stepcounter\{chapter\}/g).length, 2);
+    service.rememberOpenedSnapshot(opened[0]);
+    assert.equal((await type()).ok, true);
+    // the first Build: past the length, so the chapter stays, with the numbers and sheets of that Build
+    const lease = { projectRoot: dir, mainFile: "book.tex", released: false };
+    const build = async () => {
+      service.activeBuildLease = lease;
+      service.rememberCanonicalBuild = () => "key";
+      const adopted = await service.adoptCanonicalBuild(lease, {});
+      service.activeBuildLease = null;
+      return adopted;
+    };
+    fs.writeFileSync(path.join(dir, "book.pdf"), "%PDF-1.5 stand-in");
+    fs.writeFileSync(path.join(dir, "book.aux"), "\\relax\n");
+    assert.equal((await build()).adopted, false);
+    assert.deepEqual(await type(), { ok: false, resync: true }, "the next edit asks for the Build's numbers");
+    const sent = edits.length;
+    await push();
+    assert.equal(opened.length, 1);
+    assert.equal(edits.length, sent + 1);
+    assert.equal((await type()).ok, true);
+    service.stop();
+
+    // a document whose sources are long and whose paper is not: whole, once a Build has said so
+    fs.rmSync(path.join(dir, "book.pdf"));
+    await push({ fresh: true });
+    service.rememberOpenedSnapshot(opened.at(-1));
+    assert.equal(opened.at(-1).overlays.get(at("more")), "");
+    pages = 150;
+    fs.writeFileSync(path.join(dir, "book.pdf"), "%PDF-1.5 another stand-in");
+    service.loadPersistedCanonicalBuild = async () => null;
+    assert.equal((await build()).adopted, false);
+    assert.equal((await type()).resync, true);
+    const whole = await push();
+    assert.deepEqual([whole.limited, whole.windowed], [undefined, false]);
+    assert.equal(opened.length, 3);
+    assert.equal(opened[2].overlays.size, 0);
+    assert.equal(opened[2].source, UNBUILT_ROOT);
+    service.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a document the engine found past the length, and no Build has a paper of, is opened again in one chapter", async () => {
+  const dir = unbuiltProject();
+  try {
+    const { service, opened } = windowedService(dir, { plan: () => null });
+    service.liveWindow = new LivePreviewWindow({ runProbe: () => { throw new Error("not probed"); } });
+    service.loadPersistedCanonicalBuild = async () => null;
+    const push = () => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two.tex", buffers: [], fresh: true });
+    assert.equal((await push()).windowed, false, "short by its text");
+    service.pageLimit.observe(path.join(dir, "book.tex"), 201);
+    service.stop();
+    const answer = await push();
+    assert.deepEqual([answer.limited, answer.windowed, opened.length], [undefined, true, 2]);
+    service.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Build paper's sheets around the chapter: before its first sheet, from the next chapter's on", () => {
   const { outerSheets } = require("../electron/services/live-preview-window.cjs");
   const units = ["a", "b", "c", "d"].map((name) => ({ command: "input", filePath: `/p/${name}.tex` }));
@@ -670,6 +862,8 @@ test("a Build carries the record only for a long LuaLaTeX book in chapters that 
     assert.equal(await ask(), true);
     assert.equal(await ask({ countPages: async () => 200 }), false, "within the Live length");
     assert.equal(await ask({ countPages: async () => { throw new Error("no paper yet"); } }), false);
+    const unbuilt = { countPages: async () => { throw new Error("no paper yet"); }, limit: 0 };
+    assert.equal(await ask(unbuilt), true, "the first Build of a book long by its text");
     assert.equal(await ask({ engine: "uplatex" }), false);
     assert.equal(await ask({ extraArgs: ["-usepretex=\\def\\x{}"] }), false);
     assert.equal(await ask({ rootPath: path.join(dir, "tex", "one.tex") }), false, "one file, no chapters");

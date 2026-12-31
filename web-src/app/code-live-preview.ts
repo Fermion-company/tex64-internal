@@ -634,9 +634,30 @@ export const initCodeLivePreview = ({
     liveGeneration += 1;
     distributeLive(null, liveGeneration);
     if (usingPdf()) {
+      // The whole document takes minutes to typeset. A pane that was opened
+      // for a paper of Live, with no saved PDF under it, would be blank until
+      // then: it comes back with the paper.
+      if (firstPaperSession === sessionKey && liveTarget && !hasSavedPaper?.(liveTarget)) retireFirstPaper(false);
       sourceRefreshPending = true;
       pushCurrent();
     }
+  };
+
+  // Main stopped the engine: the document is past the length limit. Asked
+  // again, main goes on with one chapter of it, or answers `limited` without
+  // starting an engine.
+  const askAfterPageLimit = () => {
+    lifecycleVersion += 1;
+    latestPushVersion += 1;
+    flushEditsSoon.cancel();
+    debouncedFocus.cancel();
+    resetEdits();
+    liveExpectedSrcRev = null;
+    engineStarted = false;
+    engineUrl = null;
+    queuedSessionKey = null;
+    sourceRefreshPending = true;
+    pushCurrent();
   };
 
   // ---- the engine: edits as ranges ------------------------------------
@@ -1376,8 +1397,7 @@ export const initCodeLivePreview = ({
     if (!active || fallback || !engineStarted) return;
     const key = queuedSessionKey ?? liveSessionKey;
     if (state?.pageLimited && key) {
-      // main stopped the engine: the document grew past the length limit
-      enterPageLimit(key);
+      askAfterPageLimit();
       return;
     }
     lifecycleVersion += 1;

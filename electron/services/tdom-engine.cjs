@@ -249,6 +249,7 @@ class TdomEngineService {
     });
     this.probeRoot = null;
     this.windowedPath = null;
+    this.windowUnbuilt = false; // the window's numbers are no Build's; "built": there is one now
     // The Build paper's sheets the engine's viewer shows around the chapter,
     // and the ones it was last told of.
     this.windowOuter = null;
@@ -305,6 +306,24 @@ class TdomEngineService {
     return this.pageLimit.check(rootPath, cachedPaper);
   }
 
+  // The same for a document the engine would have to open. One no Build has
+  // left a paper of (`unbuilt`) is measured by the text of its chapters: the
+  // engine finds the length only at the end of a whole open, minutes later.
+  async documentLength(snapshot) {
+    const length = await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot);
+    if (length.limited || length.pages !== null || !snapshot.projectRoot) return length;
+    return this.liveWindow.isLong?.({ rootPath: snapshot.filePath, rootText: snapshot.source, pages: this.pageLimit.limit })
+      ? { limited: true, pages: null, unbuilt: true } : length;
+  }
+
+  // Whether the document Live follows one chapter of is short after all, by
+  // the paper a Build has left since.
+  async fitsWhole(snapshot) {
+    const paper = await this.pageLimit.paperPages(snapshot.filePath.replace(/\.tex$/i, ".pdf"));
+    return Boolean(paper) && paper.pages <= this.pageLimit.limit &&
+      !(await this.checkPageLimit(snapshot.filePath, snapshot.projectRoot)).limited;
+  }
+
   // The paper a document starts on while its Live opens (tdom-opening-paper
   // firstPaper). TEX64_REOPEN_PAPER=saved: always the PDF beside the root.
   // Past the page limit Live follows one chapter, and the paper it kept is
@@ -356,13 +375,14 @@ class TdomEngineService {
   // The chapter of a document past the limit that Live can still follow: the
   // other chapter files are handed to the engine empty, as overlays, and the
   // user's own unsaved buffers of those files are left out with them.
-  async applyLiveWindow(snapshot, payload, generation) {
+  // `unbuilt`: also when there is no paper beside the root.
+  async applyLiveWindow(snapshot, payload, generation, unbuilt = false) {
     const rootPath = snapshot.filePath;
     if (!rootPath || !snapshot.projectRoot || !/\.tex$/i.test(rootPath)) return null;
     // the window is cut to the paper beside the root: its auxiliary files are what the probe reads
     const paper = await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf"));
     this.assertLifecycle(generation);
-    if (!paper || paper.pages <= this.pageLimit.limit) return null;
+    if (paper ? paper.pages <= this.pageLimit.limit : !unbuilt) return null;
     // The chapter in front now, which a push still waiting in the queue may
     // have named: opening a book in the chapter the user has left costs the
     // whole start of the chapter they are in. That push brings the texts.
@@ -378,7 +398,7 @@ class TdomEngineService {
     snapshot.windowedFor = inFront;
     this.probeRoot = rootPath;
     const plan = await this.liveWindow.plan({
-      rootPath, rootText: snapshot.source, projectRoot: snapshot.projectRoot, activePath, paper,
+      rootPath, rootText: snapshot.source, projectRoot: snapshot.projectRoot, activePath, paper, unbuilt: !paper,
       // one whole-document TeX run at a time
       mayProbe: !this.activeBuildLease || this.activeBuildLease.released,
     });
@@ -790,7 +810,12 @@ class TdomEngineService {
     // A successful Build can finish near the original 11-minute watchdog.
     // Give a cold process enough local ownership to boot, acquire its remote
     // lease and perform the required 15-minute renewal before /open.
-    if ((await this.checkPageLimit(path.resolve(lease.projectRoot, lease.mainFile), lease.projectRoot)).limited) {
+    const builtRoot = path.resolve(lease.projectRoot, lease.mainFile);
+    // Live follows one chapter by guessed numbers, and this Build has the
+    // real ones (or the whole document is short): the next edit asks for them.
+    const guessed = this.windowedPath === builtRoot && this.windowUnbuilt;
+    if (guessed) this.windowUnbuilt = "built";
+    if (guessed || (await this.checkPageLimit(builtRoot, lease.projectRoot)).limited) {
       return { adopted: false, deferred: true, reason: "live-preview-page-limit" };
     }
     if (lease.released || this.activeBuildLease !== lease) {
@@ -1388,15 +1413,17 @@ class TdomEngineService {
       trace?.marks.push(["queue", Date.now()]);
       // Asked when the engine would have to open the document; while it
       // holds it, the page watch follows its length.
-      const opens = this.needsOpen(snapshot);
+      let opens = this.needsOpen(snapshot);
+      if (!opens && this.windowedPath === normalizedPath && await this.fitsWhole(snapshot)) snapshot.fresh = opens = true;
       const [length, first] = opens ? await Promise.all([
-        this.checkPageLimit(snapshot.filePath, snapshot.projectRoot),
+        this.documentLength(snapshot),
         snapshot.paper ? this.firstPaper(snapshot.filePath).catch(() => null) : null,
       ]) : [{ limited: false }, null];
       snapshot.paper?.prepare(first?.shown);
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
-      let window = windowed ? await this.applyLiveWindow(snapshot, payload, generation) : null;
+      const unbuilt = opens ? length.unbuilt === true : windowed;
+      let window = windowed ? await this.applyLiveWindow(snapshot, payload, generation, unbuilt) : null;
       this.assertLifecycle(generation);
       if (windowed && !window?.overlays) {
         if (this.proc || this.state !== "stopped") this.stop({ keepLiveWindow: true });
@@ -1412,7 +1439,7 @@ class TdomEngineService {
       // one nor a PDF beside the root. The paper the engine finishes first is
       // sent (openDocument), unless the editor has moved on or a Build, whose
       // paper is the newer one, has the engine.
-      if (payload.noPaper === true && first && !first.kept && first.shown === null && !window) {
+      if (payload.noPaper === true && first && !first.kept && first.shown === null && (!window || window.unbuilt)) {
         snapshot.finished = bytes => {
           if (generation === this.lifecycleGeneration && this.syncId === payload.sync &&
               !(this.activeBuildLease && !this.activeBuildLease.released)) {
@@ -1426,6 +1453,7 @@ class TdomEngineService {
         this.windowedPath = window ? normalizedPath : null;
         this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;
         this.windowOuter = window?.outer ?? null;
+        this.windowUnbuilt = window?.unbuilt === true;
       };
       showWindow();
       this.pageLimited = false;
@@ -1512,7 +1540,7 @@ class TdomEngineService {
       if (!synced?.ok) {
         // The engine took a while to start: another chapter may be in front.
         if (window && this.fileInFront(snapshot, payload) !== snapshot.windowedFor) {
-          const now = await this.applyLiveWindow(snapshot, payload, generation);
+          const now = await this.applyLiveWindow(snapshot, payload, generation, unbuilt);
           this.assertLifecycle(generation);
           if (now?.overlays) {
             window = now;
@@ -1638,7 +1666,7 @@ class TdomEngineService {
         // The window rewrites the root and empties every chapter but one.
         // What the live chapter reads (a section file it \inputs) is the
         // same text in the engine as in the editor.
-        if (isRoot) return failed();
+        if (isRoot || this.windowUnbuilt === "built") return failed();
         if (this.windowHollow?.has(file)) continue;
       }
       const target = isRoot ? {} : { file };
@@ -1832,6 +1860,7 @@ class TdomEngineService {
     this.pendingOpenRequest = null;
     this.pageLimited = false;
     this.windowedPath = null;
+    this.windowUnbuilt = false;
     this.windowOuter = null;
     this.sentOuterKey = null;
     if (this.pageWatchTimer) clearTimeout(this.pageWatchTimer);

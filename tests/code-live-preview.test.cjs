@@ -502,16 +502,50 @@ test("a document that grows past the resident limit switches to an updated PDF w
   const h = await setup();
   assert.equal(h.shown.at(-1), "http://preview");
   const startsBefore = h.starts();
+  h.setLimited(true);
   h.engineExit({ pageLimited: true }); // main stopped the engine
   await h.clock.advance(10);
   h.poll();
   await h.clock.advance(500);
   assert.equal(h.shown.at(-1), null);
   assert.equal(h.starts(), startsBefore);
-  assert.equal(h.pushes.length, 0);
+  assert.equal(h.pushes.length, 1, "main is asked for one chapter of it");
   await h.clock.advance(900);
   assert.equal(h.pdfCompiles.at(-1).buffers[0].text, "initial");
   assert.equal(h.pdfPapers.at(-1).data, "PDF 1");
+});
+
+test("a document stopped at the length goes on with one chapter of it when main can follow one", async () => {
+  const h = await setup();
+  h.engineExit({ pageLimited: true });
+  await h.clock.advance(500);
+  assert.equal(h.pushes.length, 1);
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.equal(h.pdfCompiles.length, 0, "the whole document is not typeset");
+});
+
+test("a pane opened for a paper that does not come is closed until the whole document is typeset", async () => {
+  const pane = [];
+  const saved = { paper: false };
+  const h = await setup({ documentResolution: {
+    showFirstPaper: () => { pane.push("open"); }, closeFirstPaper: () => { pane.push("close"); }, hasSavedPaper: () => saved.paper } });
+  assert.deepEqual(pane, ["open"]);
+  h.setLimited(true);
+  h.engineExit({ pageLimited: true });
+  await h.clock.advance(20);
+  assert.deepEqual(pane.slice(0, 2), ["open", "close"]);
+  await h.clock.advance(1500);
+  assert.equal(h.pdfPapers.at(-1).data, "PDF 1");
+  assert.deepEqual(pane, ["open", "close", "open"]);
+
+  pane.length = 0;
+  saved.paper = true;
+  const built = await setup({ documentResolution: {
+    showFirstPaper: () => { pane.push("open"); }, closeFirstPaper: () => { pane.push("close"); }, hasSavedPaper: () => saved.paper } });
+  built.setLimited(true);
+  built.engineExit({ pageLimited: true });
+  await built.clock.advance(1500);
+  assert.equal(pane.includes("close"), false, "its saved PDF stays");
 });
 
 test("PDF preview retries a transient launcher failure once without another keystroke", async () => {
