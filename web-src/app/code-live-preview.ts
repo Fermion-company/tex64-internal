@@ -382,6 +382,9 @@ export const initCodeLivePreview = ({
   // The document whose open has been announced and not yet answered: Live
   // holds the viewer for it, with no paper of its own yet.
   let openingFor: string | null = null;
+  // Every state a Build reported: a Build that ran while a document opened
+  // has the newer paper of it (sendPush, `noPaper`).
+  let buildStates = 0;
   const offerKeptPaper = (key: string, target: LivePreviewTarget, saved: boolean) => {
     const root = target.workspaceRoot;
     if (!root || !bridge?.keptPaper || !showKeptPaper?.(target, null)) return false;
@@ -780,12 +783,32 @@ export const initCodeLivePreview = ({
     }
     const pushVersion = ++latestPushVersion;
     const pushLifecycle = lifecycleVersion;
+    // Nothing of this document can be shown while the engine opens it: no
+    // paper of it is on screen and no PDF is saved beside it. Main is told,
+    // and sends the paper the engine finishes before it has opened the
+    // document (`data`), for the place a kept paper would take.
+    const target = snapshot.target;
+    const noPaper = Boolean(target && liveSessionKey !== snapshot.sessionKey && firstPaperSession !== snapshot.sessionKey &&
+      !hasSavedPaper?.(target) && showKeptPaper?.(target, null));
+    const buildStatesAtPush = buildStates;
     let result: Awaited<ReturnType<NonNullable<typeof bridge.push>>> | null = null;
     let failure: string | null = null;
     try {
       const off = bridge.onOpeningPaper?.(paper => {
         if (paper.sync !== pushSync || sync !== pushSync || !active || pushLifecycle !== lifecycleVersion ||
             pushVersion !== latestPushVersion || snapshot.sessionKey !== queuedSessionKey || buildOwnsView) return;
+        if (paper.data) {
+          // (a paper shown in the meantime, a Build's or Live's own, stays;
+          // Live may hold the pane for this open, with no paper yet: openingFor)
+          if (noPaper && target && firstPaperSession !== snapshot.sessionKey &&
+              (liveSessionKey !== snapshot.sessionKey || openingFor === snapshot.sessionKey) &&
+              buildStates === buildStatesAtPush && !hasSavedPaper?.(target) &&
+              currentSession()?.sessionKey === snapshot.sessionKey && showKeptPaper?.(target, paper.data)) {
+            firstPaperSession = snapshot.sessionKey;
+          }
+          return;
+        }
+        if (!paper.url) return;
         if (paper.withdrawn) {
           if (engineUrl === paper.url && liveSessionKey === snapshot.sessionKey) {
             engineUrl = null;
@@ -801,7 +824,7 @@ export const initCodeLivePreview = ({
         distributeLive(engineUrl, liveGeneration);
       });
       try {
-        const pushing = bridge.push({ ...snapshot.payload, sync: pushSync });
+        const pushing = bridge.push({ ...snapshot.payload, sync: pushSync, ...(noPaper ? { noPaper: true } : {}) });
         waitingPush = { sync: pushSync, sessionKey: snapshot.sessionKey, path: snapshot.payload.activePath };
         // A document being opened: where the caret stands in it goes along,
         // and the engine makes the paragraph there ready to be typed in.
@@ -1203,6 +1226,7 @@ export const initCodeLivePreview = ({
   // the limit. Ask main again with the new paper; the answer either starts
   // Live or keeps the limit, and no engine is started just to ask.
   window.addEventListener("tex64:build-state", (event) => {
+    buildStates += 1;
     const succeeded = (event as CustomEvent<{ state: string; workspaceRoot?: string; targetFile?: string }>).detail;
     if (succeeded?.state === "success" && startGaveUpFor !== null && succeeded.targetFile) {
       const root = getWorkspaceRoot();

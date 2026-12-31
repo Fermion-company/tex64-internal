@@ -33,7 +33,7 @@ const { getPopplerRuntime } = require("./poppler-runtime.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
 const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
-const { firstPaper, keptPaper, OpeningPaper } = require("./tdom-opening-paper.cjs");
+const { firstPaper, keptPaper, awaitFinishedPaper, OpeningPaper } = require("./tdom-opening-paper.cjs");
 const { LivePreviewWindow } = require("./live-preview-window.cjs");
 
 // Off the tdom dev default (4633) so a manually run `npm start` in the
@@ -327,6 +327,8 @@ class TdomEngineService {
     const { kept } = await this.firstPaper(rootPath);
     // (the paper a click on that viewer is on: keptSourceMap)
     this.keptShown = kept ? { rootPath, sha256: kept.sha256 } : null;
+    // (the viewer starts over: the paper of an earlier open is not on it)
+    if (this.openingShown?.rootPath === rootPath) this.openingShown = null;
     return kept ? { ok: true, data: kept.bytes.toString("base64"), sha256: kept.sha256 } : { ok: true };
   }
 
@@ -340,6 +342,15 @@ class TdomEngineService {
     if (!shown || typeof pdfPath !== "string" || shown.rootPath !== pdfPath.replace(/\.pdf$/i, ".tex")) return null;
     const named = await keptPaper(this.workDir, shown.rootPath);
     return named?.sha256 === shown.sha256 ? { pdf: named.file, canon: named.canon, root: shown.rootPath } : null;
+  }
+
+  // The paper a viewer has for `pdfPath` is the one the engine finished while
+  // it still opened the document (push: snapshot.finished). No source map
+  // answers for it: the engine's own is asked through Live, once Live stands
+  // there. A click on it is left unanswered rather than reported as a failure.
+  showsOpeningPaper(pdfPath) {
+    const shown = this.openingShown;
+    return !!shown && typeof pdfPath === "string" && shown.rootPath === pdfPath.replace(/\.pdf$/i, ".tex");
   }
 
   // The chapter of a document past the limit that Live can still follow: the
@@ -1152,6 +1163,8 @@ class TdomEngineService {
         this.state = "ready";
         this.forgetDocument();
         this.openingPreview = status?.reopenPreview === 2 && status?.reopenState === 2;
+        // (it names the paper of a document it is still opening: openDocument)
+        this.finishedPapers = status?.openingPaper === 1;
         this.editAgent = createEditAgent();
         // A Build may have begun while the child was starting. Apply its
         // resource lease before start() lets any pending /open proceed.
@@ -1178,6 +1191,7 @@ class TdomEngineService {
     this.openingPaper?.stop();
     this.openingPaper = null;
     this.openingPreview = false;
+    this.finishedPapers = false;
     this.opened = false;
     this.lastPath = null;
     this.lastProjectRoot = null;
@@ -1242,11 +1256,16 @@ class TdomEngineService {
         paper.post = body => requestJson(`${url}/reopen`, { method: "POST", body });
         paper.schedule();
       }
+      // A document nothing can be shown of (push): the paper the engine
+      // finishes before it has opened the document is its first.
+      const finished = !canonicalBuild && this.finishedPapers && snapshot.finished
+        ? awaitFinishedPaper(this.url, pending.requestId, snapshot.finished) : null;
       const opening = { snapshot, promise };
       this.inFlightOpen = opening;
       let opened;
       try { opened = await promise; }
       finally {
+        finished?.();
         if (!opened) paper?.withdraw?.(true);
         paper?.stop();
         if (this.inFlightOpen === opening) this.inFlightOpen = null;
@@ -1388,6 +1407,21 @@ class TdomEngineService {
       // (the chapter's own sheets of the Build: what is typed while it opens is shown on them)
       if (window?.outer) snapshot.paper?.windowed();
       else if (window) snapshot.paper?.stop();
+      // Nothing of the document can be shown while it opens: the renderer
+      // has no paper of it on screen (`noPaper`), and there is neither a kept
+      // one nor a PDF beside the root. The paper the engine finishes first is
+      // sent (openDocument), unless the editor has moved on or a Build, whose
+      // paper is the newer one, has the engine.
+      if (payload.noPaper === true && first && !first.kept && first.shown === null && !window) {
+        snapshot.finished = bytes => {
+          if (generation === this.lifecycleGeneration && this.syncId === payload.sync &&
+              !(this.activeBuildLease && !this.activeBuildLease.released)) {
+            // (a click on that paper: showsOpeningPaper)
+            this.openingShown = { rootPath: normalizedPath };
+            onPaper({ sync: payload.sync, data: bytes.toString("base64") });
+          }
+        };
+      }
       const showWindow = () => {
         this.windowedPath = window ? normalizedPath : null;
         this.windowHollow = window?.overlays ? new Set(window.overlays.keys()) : null;

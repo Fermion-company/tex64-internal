@@ -50,6 +50,7 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
   let text = initialText, enabled = true, changeSettings, contentChanged, cursorChanged, engineExited;
   let limited = limitedAtStart, starts = 0, compileEngine = "lualatex", editAnswer = null;
   let startAnswer = failingStart, crashOnPush = false, heldPushes = holdPushes ? [] : null;
+  const openingPapers = new Set();
   const fronts = [];
   const shown = [], status = { running: true, state: "ready", pageLimited: false };
   const model = { path: initialPath };
@@ -114,6 +115,8 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
         return Promise.resolve(answer);
       },
       onEngineExited(fn) { engineExited = fn; return () => {}; },
+      onOpeningPaper(fn) { openingPapers.add(fn); return () => { openingPapers.delete(fn); }; },
+      keptPaper: async () => ({ ok: true }),
       focus: async payload => { focuses.push({ at: clock.now(), payload }); },
     },
     addEventListener: (name, fn) => listeners.set(name, fn),
@@ -164,6 +167,8 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
     },
     cursor: () => cursorChanged(),
     engineExit: (state = {}) => engineExited(state),
+    // What main says of the paper while it holds a push (preview:openingPaper).
+    openingPaper: (paper) => { for (const heard of [...openingPapers]) heard(paper); },
     answerNextEdit(answer) { editAnswer = answer; },
     poll: () => polls.get(200)(),
     switchFile(path, value) { model.path = group.currentFilePath = path; text = value; },
@@ -666,4 +671,88 @@ test("a failed Build of a chapter on its own changes neither Live's document nor
   assert.equal(h.starts(), startsBefore, "the engine was not restarted");
   assert.equal(h.shown.at(-1), "http://preview");
   assert.equal(h.pdfCompiles.length, 0);
+});
+
+// The first paper of a document nothing has been kept or built of: the one
+// the engine finishes while it is still opening the document (main sends it
+// with the push's sync), in the place a kept paper would take.
+const paperless = async (resolution = {}) => {
+  const papers = [], offered = [];
+  const h = await setup({ ready: false, holdPushes: true, documentResolution: {
+    showKeptPaper: (target, data) => { if (data) papers.push([target.pdfPath, data]); return true; },
+    showFirstPaper: target => { offered.push(target.pdfPath); },
+    ...resolution,
+  } });
+  await h.clock.advance(16);
+  assert.equal(h.pushes.length, 1);
+  return { h, papers, offered, sync: h.pushes[0].payload.sync };
+};
+
+test("a document with no paper shows the one the engine finishes while it opens, and Live takes that place over", async () => {
+  const { h, papers, offered, sync } = await paperless();
+  assert.equal(h.pushes[0].payload.noPaper, true, "main is told that nothing stands in the pane");
+  // (the engine has taken the open: Live holds the pane for it, with no paper of its own)
+  h.openingPaper({ sync, url: "http://preview" });
+  assert.equal(h.shown.at(-1), "http://preview");
+  h.openingPaper({ sync, data: "FINISHED" });
+  assert.deepEqual(papers, [["/project/main.pdf", "FINISHED"]]);
+  // (once: what main sends again is not put there a second time)
+  h.openingPaper({ sync, data: "FINISHED" });
+  assert.equal(papers.length, 1);
+  h.answerPushes();
+  await h.clock.advance(16);
+  assert.equal(h.shown.at(-1), "http://preview");
+  assert.deepEqual(offered, [], "the paper on screen stays until Live's own: no empty first paper replaces it");
+
+  // the document again, while Live shows it: there is a paper, and none is asked for
+  h.api.refreshSource();
+  await h.clock.advance(16);
+  assert.equal(h.pushes.length, 2);
+  assert.equal(h.pushes[1].payload.noPaper, undefined);
+  h.openingPaper({ sync: h.pushes[1].payload.sync, data: "AGAIN" });
+  assert.equal(papers.length, 1);
+});
+
+test("the finished paper is shown to a document whose engine has not said it holds the open", async () => {
+  const { h, papers, sync } = await paperless();
+  h.openingPaper({ sync, data: "FINISHED" });
+  assert.deepEqual(papers, [["/project/main.pdf", "FINISHED"]]);
+  assert.notEqual(h.shown.at(-1), "http://preview", "Live has not been given the pane");
+});
+
+test("a paper sent for another push, or after the document was left, is not shown", async () => {
+  const { h, papers, sync } = await paperless();
+  h.openingPaper({ sync: sync + 1, data: "ANOTHER PUSH" });
+  assert.deepEqual(papers, []);
+  h.switchFile("/project/other.tex", "another document");
+  h.poll();
+  await h.clock.advance(16);
+  assert.equal(h.pushes.length, 2);
+  h.openingPaper({ sync, data: "THE DOCUMENT BEFORE" });
+  assert.deepEqual(papers, []);
+  h.openingPaper({ sync: h.pushes[1].payload.sync, data: "THIS DOCUMENT" });
+  assert.deepEqual(papers, [["/project/other.pdf", "THIS DOCUMENT"]]);
+});
+
+test("a document that has a PDF, or a pane that cannot take a paper, asks for none and shows none", async () => {
+  const built = await paperless({ hasSavedPaper: () => true });
+  assert.equal(built.h.pushes[0].payload.noPaper, undefined);
+  built.h.openingPaper({ sync: built.sync, data: "FINISHED" });
+  assert.deepEqual(built.papers, []);
+  assert.deepEqual(built.offered, ["/project/main.pdf"], "its own PDF is the first paper");
+
+  // (a separate preview window, or a file the person opened in the pane)
+  const taken = await paperless({ showKeptPaper: () => false });
+  assert.equal(taken.h.pushes[0].payload.noPaper, undefined);
+  taken.h.openingPaper({ sync: taken.sync, data: "FINISHED" });
+  taken.h.answerPushes();
+  await taken.h.clock.advance(16);
+  assert.deepEqual(taken.offered, ["/project/main.pdf"], "the first paper comes with Live, as before");
+});
+
+test("a paper the engine finishes while a Build holds the pane is not shown", async () => {
+  const { h, papers, sync } = await paperless();
+  h.buildSuccess();
+  h.openingPaper({ sync, data: "FINISHED" });
+  assert.deepEqual(papers, []);
 });

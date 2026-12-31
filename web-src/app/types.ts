@@ -391,7 +391,10 @@ export type TdomEdit = {
 export type TdomBridge = {
   start?: (engine?: string) => Promise<{ ok: boolean; url?: string; reopenPreview?: number; fallback?: boolean; error?: string; code?: string; command?: string }>;
   stop?: () => Promise<{ ok: boolean; error?: string }>;
-  onOpeningPaper?: (handler: (paper: { sync: number; url: string; withdrawn?: boolean }) => void) => () => void;
+  // What main says of the paper while it holds a push: the engine can show
+  // what is typed (`url`, taken back with `withdrawn`), or has finished the
+  // paper of a document that had none to show (`data`, the PDF in base64).
+  onOpeningPaper?: (handler: (paper: { sync: number; url?: string; withdrawn?: boolean; data?: string }) => void) => () => void;
   keptPaper?: (payload: { workspaceRoot: string; pdfPath: string }) => Promise<{ ok: boolean; data?: string; sha256?: string }>;
   push?: (payload: {
     sync: number;
@@ -403,6 +406,8 @@ export type TdomBridge = {
     activePath?: string;
     activeOffset?: number;
     clientEditAtEpochMs?: number;
+    // nothing of the document can be shown yet (see onOpeningPaper `data`)
+    noPaper?: boolean;
   }) => Promise<{ ok: boolean; url?: string; srcRev?: number; error?: string; limited?: boolean; pending?: boolean; pages?: number; windowed?: boolean }>;
   inFront?: (payload: { sync: number; activePath: string }) => Promise<void>;
   edit?: (payload: { sync: number; edits: TdomEdit[]; clientEditAtEpochMs?: number }) =>

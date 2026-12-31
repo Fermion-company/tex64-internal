@@ -6,7 +6,7 @@ Code の設定トグルで有効化する、書きながら組版されるプレ
 - **ライブ専用の表示面は作らない。** Code の通常の `pdf-viewer.html` とツールバーを維持し、ページキャンバスだけを TDOM の埋め込み表示へ切り替える。PDF の表示設定に従い、既存の PDF タブまたは通常 Build の別ウィンドウを同じ状態で切り替える。
 - プレビュー上の文字・数式は直接編集できる。編集は同じ Monaco モデルへ入り、未保存状態・自動保存・Undo を通常のソース編集と共有する。ソース位置が競合した場合は推測で別箇所を書き換えず、その編集を拒否する。
 
-PDFがまだない原稿では、初回の手動ビルドを待たずに通常のPDFビューアへ紙面を表示します。常駐エンジンは原稿を開いた時点で最初のPDFの組版を始めます。ソースの入力が続いていても、開いている原稿の最初の紙面ができた時点で表示します。二段組でも入力を続けながら次の組版結果を確認できます。タブ設定では空いている右ペインを使い、別ウィンドウ設定ではソース入力のフォーカスを保ってウィンドウを開きます。プレビューを閉じた後は同じ原稿への入力で開き直しません。プロジェクトにPDFファイルができるのは通常のBuildを実行したときです。
+PDFがまだない原稿では、初回の手動ビルドを待たずに通常のPDFビューアへ紙面を表示します。常駐エンジンは原稿を開いた時点で最初のPDFの組版を始めます。ソースの入力が続いていても、開いている原稿の最初の紙面ができた時点で表示します。前回の紙面もPDFもない原稿では、常駐エンジンが原稿を開き終える前でも、最初のPDFが組み上がった時点で右ペインに表示します。二段組でも入力を続けながら次の組版結果を確認できます。タブ設定では空いている右ペインを使い、別ウィンドウ設定ではソース入力のフォーカスを保ってウィンドウを開きます。プレビューを閉じた後は同じ原稿への入力で開き直しません。プロジェクトにPDFファイルができるのは通常のBuildを実行したときです。
 
 日本語の変換中も、エディタに入っている文字を変換中の語句ごと紙面に反映します。未保存の編集も紙面に残ります。
 
@@ -66,7 +66,7 @@ LuaLaTeXの原稿はmacOS・Windows・Linuxのどれでも常駐エンジンで�
 | --- | --- | --- |
 | main | `electron/services/tdom-engine.cjs` | エンジン解決・spawn（`ELECTRON_RUN_AS_NODE` で `server.js`）・`/open`・編集ストリーム（`/edit`）への送信順の管理 |
 | main | `electron/services/poppler-runtime.cjs` | 同梱 Poppler の解決（`Resources/poppler/<platform>-<arch>`）。`buildSpawnEnv()` が `bin` を PATH の先頭に置き、`FONTCONFIG_FILE`・`FONTCONFIG_PATH` を同梱の `fonts.conf` に向ける。見つかれば `missingEngineTools()` は `lualatex` だけを PATH で探す |
-| main | `electron/handlers/tdom-engine.cjs` | IPC `tex64:tdom:{start,stop,push,edit,focus,compile-pdf,supersede-pdf,show-window-pdf}`。エンジン終了の通知 `preview:engineExited` |
+| main | `electron/handlers/tdom-engine.cjs` | IPC `tex64:tdom:{start,stop,push,edit,focus,compile-pdf,supersede-pdf,show-window-pdf}`。エンジン終了の通知 `preview:engineExited`、開いている間の紙面の通知 `preview:openingPaper` |
 | preload | `electron/preload.cjs` | `window.tex64Tdom` |
 | renderer | `web-src/app/code-live-preview.ts` | 設定購読・全 Monaco モデルの変更イベントを範囲のまま送る（編集を起こしたタスクの直後。同じタスク内の編集は 1 回にまとめる。IME 変換中の変更も同じ）・既存 PDF ビューアと通常の PDF 別ウィンドウへのライブ URL 配信 |
 | renderer | `Resources/web/pdf-viewer.js` | 通常 PDF の last-good を保持しつつページ面を TDOM iframe に切替、ツールバー操作と直接編集イベントを中継。エンジンの `action: 'place'`（選択または右クリックの場所・文・ソース行）を受けて「Axiom に聞く」を浮かせ、`ask-axiom`（`source` 付き）をホストへ送る |
@@ -81,6 +81,12 @@ LuaLaTeXの原稿はmacOS・Windows・Linuxのどれでも常駐エンジンで�
 - 打鍵は直前の push の `sync` 番号を持つ。main は push の処理中に届いた打鍵をその後ろに並べ、それより古い番号の打鍵は捨てる（その内容は push の全文に入っている）。
 - push の後、各ファイルの最初の変更は全文で送る。クリーンなルートや章はディスクから読まれていて、エディタの本文と改行コードや BOM が違うことがあるため。
 - ストリームへの要求は 1 本ずつ順に送る（`http.Agent` の `maxSockets: 1`）。エンジンは組版を待たずに受理を返すので、待つのはローカルの往復 1 回だけ。エンジンは組版中に届いた編集を 1 つにまとめ、順番が来たときの最新の本文で組む。
+- 見せる紙面が何も無い文書（エンジンが残した前回の紙面も、原稿の横の PDF も無い）では、`/open` の返事を待つ間、エンジンが先に組み上げた最初の canonical を右ペインに出す。renderer は、その文書の紙面を何も出しておらず、PDF がファイル一覧に無く、右ペインが自動のプレビューを置ける状態のときだけ push に `noPaper` を付ける（別ウィンドウ表示では付けない）。main は `firstPaper()` が何も見つけず、章だけを開く窓でもないときに、`/open` を送ってから返事が来るまで 400 ms おきに `GET /canonical.pdf?opening=<その open の openRequestId>&max=<paperLimit>` を尋ねる（`tdom-opening-paper.cjs` の `awaitFinishedPaper`）。返事の `X-Tdom-Opening` がその id のときだけ受け取り、`preview:openingPaper` で `{ sync, data }` を renderer へ送る。renderer は前回の紙面と同じ場所（`showKeptPaper`）に置き、Live が来たら通常の静的 PDF → Live の引き継ぎで替わる。
+  - 出すのは全 pass を終えた canonical だけで、エンジンはその open が開いている文書のもの以外を返さない（tdom-engine docs/10 §10.4w）。この問い合わせを知らない版のエンジン（`/status` に `openingPaper: 1` が無い）には尋ねない。
+  - 送らない・出さないとき: 編集側が次の push へ進んだ（`sync` が違う）、エンジンが終了した、Build がエンジンを予約している、push の後に Build の状態が変わった、PDF ができた、別の紙面か Live がすでにその場所にある、文書を離れた、PDF が `paperLimit`（搭載メモリの 1/64）より大きい。
+  - その紙面を ⌘/Ctrl クリックしても（右クリックの「ソースへ移動」でも）ソースへは移らず、エラーも出さない（対応表を持つのはエンジンで、開き終わるまで尋ねられない）。main は送った紙面の文書を覚えていて（`TdomEngineService.showsOpeningPaper`）、その紙面への `synctex:reverse` には `{ ok: false, opening: true }` を `requestId` 付きで返し、renderer はその返事を捨てる（`bridge-handlers.ts`）。前回の紙面が差し替わったあとのクリックなど、ほかの「対応表が無い」は今までどおりエラーにする。Live に切り替わったあとの ⌘/Ctrl クリックは Live の経路でソースへ移る。開く間に打った文字は、これまでどおり Live が出てから紙面に入る。
+  - 先の紙面を出すと、Live の枠も `/open` の返事より前に作られる（前回の紙面を出すときと同じ順）。返事のあと枠は文書の切り替え（reset）として紙面を受け取る。枠を返事のあとに作る場合（何も出ていない右ペイン）より Live が早く立つことがあるが、これは枠の立ち上がりの差で、組版が速くなるわけではない。
+  - Live へ切り替わるのは、ほかの紙面（前回の紙面、Build の PDF）が下にあるときと同じ規則で、Live が今の原稿の紙面を描き終えたとき（`pdf-viewer.js` の `livePaperPresentable`）。何も出ていない右ペインでは Live の最初の描画ですぐ切り替わるので、開く間に入力した原稿では、切り替わる時刻だけを比べると先の紙面を出したほうが遅い。その間も右ペインには先の紙面が出ている。
 - エンジンがストリームを失った（別の `/open`、再起動、順序の欠落）ときだけ 409 が返り、main は文書を `/open` で開き直す。要求の中身を拒否した場合（範囲外、全文の届いていない子ファイル）はストリームを残し、renderer の全文 push で揃え直す。
 - 窓（200ページ超の章ごとの表示）では、表示中の章の編集と、その章が `\input` で読むファイルの編集を範囲で送る。空にして渡したほかの章の編集は送らない。ルートの編集は窓の計画を作り直すため全文 push になる。
 

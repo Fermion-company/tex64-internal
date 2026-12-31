@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -68,6 +69,53 @@ async function firstPaper(workDir, rootPath, { preferSaved = false } = {}) {
     if (kept?.sha256 === named.sha256) return { kept, shown: kept.sha256 };
   }
   return { kept: null, shown: saved?.sha256 ?? null };
+}
+
+// The paper the engine has finished of the document it is still opening
+// under the name `id` (tdom-engine GET /canonical.pdf?opening=<id>): the
+// first paper of a document that has none of the above. The engine names
+// the open with its answer. One that does not know the question answers
+// with the paper it has, of whatever document, and without that name.
+//   the PDF's bytes; null: none yet; false: there is none to take
+function finishedPaper(url, id, timeoutMs = 5_000) {
+  return new Promise(resolve => {
+    const req = http.get(`${url}/canonical.pdf?opening=${encodeURIComponent(id)}&max=${paperLimit}`, res => {
+      const size = Number(res.headers["content-length"]);
+      if (res.statusCode !== 200 || res.headers["x-tdom-opening"] !== id || !(size > 0 && size <= paperLimit)) {
+        resolve(res.statusCode === 404 ? null : false);
+        return void req.destroy();
+      }
+      const chunks = [];
+      let read = 0;
+      res.on("data", chunk => {
+        if ((read += chunk.length) > size) req.destroy();
+        else chunks.push(chunk);
+      });
+      res.on("end", () => resolve(read === size ? Buffer.concat(chunks) : null));
+    });
+    req.setTimeout(timeoutMs, () => req.destroy());
+    // (an engine that is gone or slow: the open it was asked about fails too)
+    req.on("error", () => resolve(null));
+    req.on("close", () => resolve(null));
+  });
+}
+
+// Asks for that paper now and then, until it is there (`show(bytes)`, once)
+// or there is none to take. Returns what ends the asking: the open was answered.
+function awaitFinishedPaper(url, id, show, everyMs = 400) {
+  let timer = null, stopped = false;
+  const ask = async () => {
+    const paper = await finishedPaper(url, id).catch(() => false);
+    if (stopped) return;
+    if (paper) {
+      try { show(paper); } catch { /* the window it was for is gone */ }
+    } else if (paper === null) (timer = setTimeout(ask, everyMs)).unref?.();
+  };
+  (timer = setTimeout(ask, everyMs)).unref?.();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }
 
 // The copy is best effort. It neither acknowledges edits nor supplies
@@ -291,4 +339,4 @@ function savedText(file) {
     return fs.readFileSync(file, "utf8");
   } catch (error) { return error?.code === "ENOENT" ? "" : null; }
 }
-module.exports = { firstPaper, keptPaper, OpeningPaper };
+module.exports = { firstPaper, keptPaper, awaitFinishedPaper, OpeningPaper };

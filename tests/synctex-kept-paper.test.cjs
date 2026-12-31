@@ -110,3 +110,72 @@ test("a kept paper that was replaced answers nothing, and a click that names non
   assert.equal(gone.ok, false);
   assert.equal(asked.length, 1);
 });
+
+// The paper the engine finished while it still opened the document (tdom-engine
+// showsOpeningPaper) has no map to ask: a click on it is answered, by its
+// request's name, without an error, and the renderer shows none.
+test("a click on the paper shown while the document still opens is answered, and not as a failure", async (t) => {
+  const [point] = await truth();
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tex64-opening-map-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.copyFileSync(path.join(fixture, "main.tex"), path.join(root, "main.tex"));
+  const service = new SynctexService();
+  service.findSynctex = () => "synctex";
+  let opening = true;
+  const replies = [], asked = [];
+  const deps = {
+    fs, synctexService: service, state: { lastBuildPdfPath: null }, delay: async () => {},
+    ensureWorkspace: () => root, sendToRenderer: (type, result) => { replies.push([type, result]); },
+    getLiveEngine: () => ({ keptSourceMap: async () => null, showsOpeningPaper: (pdfPath) => { asked.push(pdfPath); return opening; } }),
+  };
+  const { handleSynctexReverse } = createSynctexReverseHandler(deps, createBuildPathResolvers({ fs, path }));
+  const click = { type: "synctex:reverse", pdfPath: "main.pdf", ...point, kept: true };
+  await handleSynctexReverse({ ...click, requestId: "r1" });
+  assert.deepEqual(replies, [["synctex:reverseResult", { ok: false, opening: true, requestId: "r1" }]]);
+  assert.deepEqual(asked, [path.join(root, "main.pdf")]);
+  // any other paper whose map is gone is a failure, as before
+  opening = false;
+  await handleSynctexReverse({ ...click, requestId: "r2" });
+  assert.deepEqual(replies[1][1], { ok: false, error: "SyncTeX could not resolve that spot.", requestId: "r2" });
+  // an engine that does not tell such papers apart
+  deps.getLiveEngine = () => ({ keptSourceMap: async () => null });
+  await handleSynctexReverse({ ...click, requestId: "r3" });
+  assert.equal(replies[2][1].error, "SyncTeX could not resolve that spot.");
+  // a click that does not say its paper is a kept one is never asked about it
+  opening = true;
+  deps.getLiveEngine = () => ({ keptSourceMap: async () => null, showsOpeningPaper: (pdfPath) => { asked.push(pdfPath); return opening; } });
+  const { kept: _kept, ...plain } = click;
+  await handleSynctexReverse({ ...plain, requestId: "r4" });
+  assert.equal(replies[3][1].ok, false);
+  assert.equal(replies[3][1].opening, undefined);
+  assert.equal(asked.length, 2);
+});
+
+test("the renderer drops that answer: no jump, no issue; every other answer goes on as it did", () => {
+  const ts = require("typescript");
+  const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "..", "web-src", "app", "bridge-handlers.ts"), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+  const module_ = { exports: {} };
+  // (what the file imports is not reached by this message)
+  const stub = new Proxy({}, { get: () => () => null });
+  new Function("require", "module", "exports", compiled)(() => stub, module_, module_.exports);
+  let receive;
+  const build = [], asks = [];
+  module_.exports.initBridgeHandlers({
+    bridgeWindow: { tex64Bridge: { onMessage: (callback) => { receive = callback; } } },
+    build: { handleSynctexReverseResult: (payload) => build.push(payload) },
+    agent: { handlePdfReverseResult: (payload) => asks.push(payload) },
+  });
+  receive({ type: "synctex:reverseResult", payload: { ok: false, opening: true, requestId: "r1" } });
+  assert.deepEqual([build, asks], [[], []]);
+  const failed = { ok: false, error: "SyncTeX could not resolve that spot." };
+  const found = { ok: true, path: "main.tex", line: 3 };
+  receive({ type: "synctex:reverseResult", payload: failed });
+  receive({ type: "synctex:reverseResult", payload: found });
+  assert.deepEqual(build, [failed, found]);
+  // a question the assistant put is answered to it, whatever the answer says
+  const asked = { ok: false, opening: true, requestId: "ask-axiom:1" };
+  receive({ type: "synctex:reverseResult", payload: asked });
+  assert.deepEqual(asks, [asked]);
+  assert.equal(build.length, 2);
+});

@@ -199,6 +199,10 @@ export const initBridgeHandlers = (deps) => {
                     (_r = (_q = deps.agent) === null || _q === void 0 ? void 0 : _q.handlePdfReverseResult) === null || _r === void 0 ? void 0 : _r.call(_q, message.payload);
                     break;
                 }
+                // A click on the paper shown while the document still opens: main has
+                // no source map for it yet, and says so instead of naming an error.
+                if ((reverse === null || reverse === void 0 ? void 0 : reverse.opening) === true)
+                    break;
                 deps.build.handleSynctexReverseResult(message.payload);
                 break;
             }

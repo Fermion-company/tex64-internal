@@ -93,7 +93,14 @@ const createSynctexReverseHandler = (deps, resolvers) => {
         return;
       }
       if (!kept) {
-        sendToRenderer("synctex:reverseResult", withRequestId({ ok: false, error: "SyncTeX could not resolve that spot." }));
+        // The paper the engine finished while it still opened the document
+        // has no map to ask yet (TdomEngineService showsOpeningPaper): the
+        // click is answered, as every request is, but not as a failure.
+        let opening = false;
+        try { opening = deps.getLiveEngine?.()?.showsOpeningPaper?.(pdfPath) === true; } catch { opening = false; }
+        sendToRenderer("synctex:reverseResult", withRequestId(opening
+          ? { ok: false, opening: true }
+          : { ok: false, error: "SyncTeX could not resolve that spot." }));
         return;
       }
       // (the lines its map numbers are the root file's)
