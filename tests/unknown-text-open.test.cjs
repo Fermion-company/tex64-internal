@@ -120,7 +120,11 @@ const renderer = (fixture) => {
     if (type === "openFileResult") ops.handleOpenFileResult(payload);
     if (type === "saveResult") ops.handleSaveResult(payload);
   });
-  return { runtime, core, buffer, tabs, ops, issues,
+  // (the tab's own close button: editor-session/tab-ops.ts)
+  const { closeTab } = load("editor-session/tab-ops.ts").createEditorSessionTabOps(runtime, core,
+    { setSplitViewEnabled: noop, updateBreadcrumbs: noop, updateMiniOutline: noop }, buffer,
+    { requestOpenFile: (...args) => ops.requestOpenFile(...args), openPaper: (...args) => ops.openPaper(...args) });
+  return { runtime, core, buffer, tabs, ops, issues, closeTab,
     finishRequests: () => Promise.all(pending.splice(0)),
     open: async (name) => { ops.requestOpenFile(name, "primary"); await Promise.all(pending.splice(0)); },
   };
@@ -147,6 +151,186 @@ test("a late automatic PDF read cannot claim the tab of a newer manuscript", asy
   await first;
   assert.deepEqual(r.runtime.editorGroups.secondary.openTabs, ["letter.pdf"]);
   assert.equal(r.runtime.editorGroups.secondary.currentFilePath, "letter.pdf");
+  assert.deepEqual(r.issues, []);
+});
+
+// The PDF a Build (or a Jump) puts beside a manuscript is that manuscript's
+// paper, as the one shown unasked is: another manuscript's takes its place.
+// A chapter built on its own used to keep the pane, and the book's Live
+// paper of the next chapter had nowhere to go.
+test("a paper the Build or a Jump opens gives way to the next manuscript's; a PDF the person opened stays", async (t) => {
+  const f = await fixture(t);
+  const r = renderer(f);
+  for (const name of ["chapter.pdf", "book.pdf", "other.pdf"]) await f.write(name, `%PDF-${name}`);
+  const group = r.runtime.editorGroups.secondary;
+  const firstPreview = async (name) => { r.ops.openFirstPreview(name, true); await r.finishRequests(); };
+  // (main sends the Build's PDF unasked)
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  assert.equal(group.currentFilePath, "chapter.pdf");
+  await firstPreview("book.pdf");
+  assert.deepEqual(group.openTabs, ["book.pdf"]);
+  assert.equal(group.currentFilePath, "book.pdf");
+  // the same PDF built again stays the paper
+  await f.handlers.handleOpenFile("book.pdf", { buildPreview: "built" });
+  await firstPreview("chapter.pdf");
+  assert.deepEqual(group.openTabs, ["chapter.pdf"]);
+  // a Jump's
+  assert.equal(r.ops.openPaper("other.pdf", "secondary"), true);
+  await r.finishRequests();
+  assert.deepEqual(group.openTabs, ["chapter.pdf", "other.pdf"], "a paper Build or Jump adds closes no tab itself");
+  await firstPreview("book.pdf");
+  assert.deepEqual(group.openTabs, ["chapter.pdf", "book.pdf"]);
+  assert.equal(group.currentFilePath, "book.pdf");
+  // the person's own: also once a Build shows its PDF in that tab again
+  r.ops.requestOpenFile("chapter.pdf", "secondary", true);
+  await r.finishRequests();
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await firstPreview("other.pdf");
+  assert.equal(group.currentFilePath, "chapter.pdf");
+  assert.deepEqual(group.openTabs, ["chapter.pdf", "book.pdf"]);
+  assert.deepEqual(r.issues, []);
+});
+
+// The person's own tab of a PDF is theirs whatever a Build or a Jump does
+// beside it, or in it: the mark of the automatic paper never lands on it.
+test("a PDF tab the person opened is never the automatic paper: not beside a Build's, not after a Build of it", async (t) => {
+  const f = await fixture(t);
+  const r = renderer(f);
+  for (const name of ["chapter.pdf", "book.pdf", "other.pdf", "fig.pdf"]) await f.write(name, `%PDF-${name}`);
+  const group = r.runtime.editorGroups.secondary;
+  const firstPreview = async (name) => { r.ops.openFirstPreview(name, true); await r.finishRequests(); };
+  const byHand = async (name) => { r.ops.requestOpenFile(name, "secondary", true); await r.finishRequests(); };
+  // their book.pdf, a chapter built by itself beside it, then the book's paper
+  await byHand("book.pdf");
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  assert.deepEqual(group.openTabs, ["book.pdf", "chapter.pdf"]);
+  await firstPreview("book.pdf");
+  assert.deepEqual(group.openTabs, ["book.pdf"], "the Build's tab gave way, the paper is in the person's");
+  assert.equal(group.currentFilePath, "book.pdf");
+  await firstPreview("other.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["book.pdf"], "book.pdf"], "and stays theirs");
+  // the same beside a Jump's
+  assert.equal(r.ops.openPaper("chapter.pdf", "secondary"), true);
+  await r.finishRequests();
+  await firstPreview("book.pdf");
+  await firstPreview("other.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["book.pdf"], "book.pdf"]);
+  // a Jump that brings their tab to the front
+  await byHand("fig.pdf");
+  assert.equal(r.ops.openPaper("book.pdf", "secondary"), true);
+  await r.finishRequests();
+  await firstPreview("other.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["book.pdf", "fig.pdf"], "book.pdf"]);
+  // a Build's tab they then open themselves, built again
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await byHand("fig.pdf");
+  await byHand("chapter.pdf");
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await firstPreview("other.pdf");
+  assert.equal(group.currentFilePath, "chapter.pdf");
+  assert.deepEqual(group.openTabs, ["book.pdf", "fig.pdf", "chapter.pdf"]);
+  assert.deepEqual(r.issues, []);
+});
+
+// The automatic paper is no tab of the person's when a Build's has stood
+// beside it: back in front, it is the automatic one again.
+test("the automatic paper that a chapter was built beside is still the automatic one when it comes back", async (t) => {
+  const f = await fixture(t);
+  const r = renderer(f);
+  for (const name of ["chapter.pdf", "book.pdf", "other.pdf"]) await f.write(name, `%PDF-${name}`);
+  const group = r.runtime.editorGroups.secondary;
+  const firstPreview = async (name) => { r.ops.openFirstPreview(name, true); await r.finishRequests(); };
+  await firstPreview("book.pdf");
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["book.pdf", "chapter.pdf"], "chapter.pdf"]);
+  await firstPreview("book.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["book.pdf"], "book.pdf"]);
+  await firstPreview("other.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["other.pdf"], "other.pdf"], "another manuscript's takes its place");
+  assert.deepEqual(r.issues, []);
+});
+
+// Closing a tab brings its neighbour to the front as a selection would:
+// that made the app's paper beside it the person's.
+test("a paper the app put in the pane is still one when the tab in front of it is closed", async (t) => {
+  const f = await fixture(t);
+  const r = renderer(f);
+  for (const name of ["chapter.pdf", "book.pdf", "other.pdf", "fig.pdf"]) await f.write(name, `%PDF-${name}`);
+  const group = r.runtime.editorGroups.secondary;
+  const firstPreview = async (name) => { r.ops.openFirstPreview(name, true); await r.finishRequests(); };
+  const close = async (name) => { r.closeTab(group, name); await r.finishRequests(); };
+  await firstPreview("book.pdf");
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await close("chapter.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["book.pdf"], "book.pdf"]);
+  await firstPreview("other.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["other.pdf"], "other.pdf"]);
+  // two Builds' tabs side by side
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await f.handlers.handleOpenFile("book.pdf", { buildPreview: "built" });
+  await close("book.pdf");
+  assert.equal(group.currentFilePath, "chapter.pdf");
+  await firstPreview("other.pdf");
+  assert.equal(group.currentFilePath, "other.pdf");
+  assert.ok(!group.openTabs.includes("chapter.pdf"));
+  // the person's own tab that comes to the front this way stays theirs
+  r.ops.requestOpenFile("fig.pdf", "secondary", true);
+  await r.finishRequests();
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await close("chapter.pdf");
+  await firstPreview("book.pdf");
+  assert.equal(group.currentFilePath, "fig.pdf");
+  assert.deepEqual(r.issues, []);
+});
+
+test("a Build's PDF that answers the person's own opening of it, still being read, is theirs", async (t) => {
+  const f = await fixture(t);
+  const r = renderer(f);
+  for (const name of ["chapter.pdf", "other.pdf"]) await f.write(name, `%PDF-${name}`);
+  const group = r.runtime.editorGroups.secondary;
+  const delay = delayFirstRead(f.workspace, "readBinaryFile", "chapter.pdf");
+  r.ops.requestOpenFile("chapter.pdf", "secondary", true);
+  const mine = r.finishRequests();
+  await delay.started;
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  delay.release();
+  await mine;
+  r.ops.openFirstPreview("other.pdf", true);
+  await r.finishRequests();
+  assert.equal(group.currentFilePath, "chapter.pdf");
+  assert.deepEqual(group.openTabs, ["chapter.pdf"]);
+});
+
+// One mark for the automatic paper was not enough: a Build's tab that lost it
+// to another Build's, or to a figure the person opened beside it, came back
+// as the person's at its next Build and held the pane as before.
+test("a Build's tab is its manuscript's paper at every Build of it, whatever was shown in between", async (t) => {
+  const f = await fixture(t);
+  const r = renderer(f);
+  for (const name of ["chapter.pdf", "book.pdf", "other.pdf", "fig.pdf"]) await f.write(name, `%PDF-${name}`);
+  const group = r.runtime.editorGroups.secondary;
+  const firstPreview = async (name) => { r.ops.openFirstPreview(name, true); await r.finishRequests(); };
+  for (const name of ["chapter.pdf", "other.pdf", "chapter.pdf"]) await f.handlers.handleOpenFile(name, { buildPreview: "built" });
+  assert.deepEqual(group.openTabs, ["chapter.pdf", "other.pdf"], "a Build closes no tab");
+  await firstPreview("book.pdf");
+  assert.deepEqual([group.openTabs, group.currentFilePath], [["other.pdf", "book.pdf"], "book.pdf"]);
+  // a figure the person looks at beside it
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  r.ops.requestOpenFile("fig.pdf", "secondary", true);
+  await r.finishRequests();
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await firstPreview("book.pdf");
+  assert.equal(group.currentFilePath, "book.pdf");
+  assert.ok(group.openTabs.includes("fig.pdf") && !group.openTabs.includes("chapter.pdf"));
+  // closed, the tab is forgotten: opened by the person later, it is theirs
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  r.closeTab(group, "chapter.pdf");
+  await r.finishRequests();
+  r.ops.requestOpenFile("chapter.pdf", "secondary", true);
+  await r.finishRequests();
+  await f.handlers.handleOpenFile("chapter.pdf", { buildPreview: "built" });
+  await firstPreview("book.pdf");
+  assert.equal(group.currentFilePath, "chapter.pdf");
   assert.deepEqual(r.issues, []);
 });
 

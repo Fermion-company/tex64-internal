@@ -122,6 +122,7 @@ export const createEditorSessionWorkspaceOps = (
       runtime.deps.fileTree.clearSelection();
       coreOps.forEachEditorGroup((group) => {
         delete group.automaticPreviewPath;
+        delete group.paperTabs;
         group.currentFilePath = null;
         group.currentFileSavedContent = null;
         group.isDirty = false;

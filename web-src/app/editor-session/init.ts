@@ -46,6 +46,7 @@ export const initEditorSession = (context: AppContext, deps: EditorSessionDeps):
     openFirstPreview,
     openKeptPreview,
     requestOpenFile,
+    openPaper,
     requestOpenFileInBackground,
     captureFormatTarget,
     saveCurrentFile,
@@ -90,6 +91,7 @@ export const initEditorSession = (context: AppContext, deps: EditorSessionDeps):
 
   const tabOps = createEditorSessionTabOps(runtime, coreOps, splitViewOps, bufferOps, {
     requestOpenFile,
+    openPaper,
   });
 
   const navigationOps = createEditorSessionNavigationOps(runtime, coreOps, issueOps, {
@@ -533,6 +535,7 @@ export const initEditorSession = (context: AppContext, deps: EditorSessionDeps):
     openFirstPreview,
     openKeptPreview,
     requestOpenFile,
+    openPaper,
     jumpToFileLine: navigationOps.jumpToFileLine,
     jumpToLocation: navigationOps.jumpToLocation,
     applyFormattedContent,

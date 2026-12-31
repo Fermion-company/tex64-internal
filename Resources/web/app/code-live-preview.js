@@ -71,7 +71,7 @@ const isPlainTypedChange = (event) => {
         typeof ((_a = event.changes[0]) === null || _a === void 0 ? void 0 : _a.text) === "string" && PLAIN_TYPED_TEXT_RE.test(event.changes[0].text);
 };
 const PROJECT_SOURCE_RE = /\.(?:tex|bib|sty|cls|bst|bbx|cbx|cfg|clo|def|fd|ldf|lbx|ltx|dtx|ins|tikz|pgf)$/i;
-export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, showKeptPaper, closeFirstPaper, }) => {
+export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMonacoApi, getActiveGroup, getEditorGroups, getAppMode, getWorkspaceRoot, getWorkspaceFiles, getRootFile, getRootSource, getLastBuildTarget, getDocumentFor, getDocumentsIncluding, getDirtyFileSnapshots, onRuntimeError, hasSavedPaper, showFirstPaper, showKeptPaper, closeFirstPaper, followInBuiltPaper, }) => {
     var _a, _b;
     // The document the live paper follows, decided like a Build: a file that is
     // a document itself (\documentclass … \begin{document}) is its own root even
@@ -283,7 +283,12 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     let latestInputAtEpochMs = 0;
     // Session and edit version a completed Build typeset. Dirty-only buffers
     // cannot tell a saved edit from the Build's source, so edits are counted.
+    // (`chapter`: the manuscript file last shown in the Build's paper)
     let builtSnapshot = null;
+    // The chapter of a book shown chapter by chapter that was last in front:
+    // the one a Build's paper is of, also when its PDF's tab, a .bib or the log
+    // is in front as the Build ends.
+    let chapterInFront = null;
     let sourceEditVersion = 0;
     let buildStartEditVersion = null;
     let sourceRefreshPending = false;
@@ -1010,7 +1015,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
     };
     // ---- deciding what to send -------------------------------------------
     const pushCurrent = () => {
-        var _a, _b, _c, _d;
+        var _a, _b, _c, _d, _e, _f;
         moveWaitingPush();
         // Only a start in flight (or backing off) holds the push: a document past
         // the Live length compiles with the engine stopped, and asking main again
@@ -1025,6 +1030,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             return;
         retireObsoleteSession(session.sessionKey);
         const sessionChanged = session.sessionKey !== queuedSessionKey;
+        let chapterMoved = false;
         if (usingPdf()) {
             if (!sessionChanged && !sourceRefreshPending && queuedEditVersion === sourceEditVersion)
                 return;
@@ -1035,6 +1041,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             const windowMoved = windowed && ((_a = session.current) === null || _a === void 0 ? void 0 : _a.path) !== queuedActivePath;
             if (!sessionChanged && !sourceRefreshPending && !windowMoved)
                 return;
+            chapterMoved = windowMoved && !sessionChanged;
             // After a failure the same document is asked for again only later.
             if (sessionChanged && Date.now() < pushRetryAfter && !sourceRefreshPending)
                 return;
@@ -1043,6 +1050,24 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         // from the one it typeset; that push carries the release.
         const changedSinceBuild = Boolean(builtSnapshot) && (sourceRefreshPending ||
             session.sessionKey !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.sessionKey) || sourceEditVersion !== (builtSnapshot === null || builtSnapshot === void 0 ? void 0 : builtSnapshot.editVersion));
+        // Live shows the chapter it moves to. While the Build's PDF holds the
+        // pane, nothing did: it stood where the Build left it (the cover, built
+        // from the book's own file) whichever chapter came to the front, and the
+        // first key typed there gave Live that place. The book's own file is no
+        // chapter of it: Live keeps its chapter then, and so does this. Back in
+        // the chapter already shown (from the PDF's own tab, a .bib, the book's
+        // file), the paper stays where the reader has it.
+        const front = (_b = session.current) === null || _b === void 0 ? void 0 : _b.path;
+        if (sessionChanged)
+            chapterInFront = null;
+        if (front && /\.tex$/i.test(front) && session.rootFile && !sameFilePath(front, session.rootFile)) {
+            if (chapterMoved && buildOwnsView && !changedSinceBuild && builtSnapshot &&
+                !(builtSnapshot.chapter && sameFilePath(front, builtSnapshot.chapter))) {
+                builtSnapshot.chapter = front;
+                followInBuiltPaper === null || followInBuiltPaper === void 0 ? void 0 : followInBuiltPaper(front, session.rootFile, (_c = session.target) === null || _c === void 0 ? void 0 : _c.pdfPath);
+            }
+            chapterInFront = front;
+        }
         if (session.target && firstPaperSession !== session.sessionKey && keptPendingFor !== session.sessionKey) {
             const saved = Boolean(hasSavedPaper === null || hasSavedPaper === void 0 ? void 0 : hasSavedPaper(session.target));
             const asked = sessionChanged && !usingPdf() && offerKeptPaper(session.sessionKey, session.target, saved);
@@ -1051,9 +1076,9 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         }
         queuedSessionKey = session.sessionKey;
         // For long books, main selects the chapter by the active path.
-        queuedActivePath = (_b = session.current) === null || _b === void 0 ? void 0 : _b.path;
+        queuedActivePath = (_d = session.current) === null || _d === void 0 ? void 0 : _d.path;
         queuedDefault = getRootFile();
-        queuedLastBuild = (_c = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _c !== void 0 ? _c : null;
+        queuedLastBuild = (_e = getLastBuildTarget === null || getLastBuildTarget === void 0 ? void 0 : getLastBuildTarget()) !== null && _e !== void 0 ? _e : null;
         sourceRefreshPending = false;
         const releaseBuildView = changedSinceBuild ? buildViewVersion : null;
         if (usingPdf()) {
@@ -1061,7 +1086,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             // Newer text stops the run in progress; the newest starts at once.
             if (runningPdf && !runningPdf.superseded && runningPdf.version !== sourceEditVersion) {
                 runningPdf.superseded = true;
-                void ((_d = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _d === void 0 ? void 0 : _d.call(bridge, runningPdf.id));
+                void ((_f = bridge === null || bridge === void 0 ? void 0 : bridge.supersedePdf) === null || _f === void 0 ? void 0 : _f.call(bridge, runningPdf.id));
             }
             void drainPdf();
             return;
@@ -1370,7 +1395,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
             if (detail.previousPdf === true && !targetIsVisible && !buildOwnsView) {
                 const session = currentSession();
                 builtSnapshot = session
-                    ? { sessionKey: session.sessionKey, editVersion: sourceEditVersion }
+                    ? { sessionKey: session.sessionKey, editVersion: sourceEditVersion, chapter: chapterInFront }
                     : null;
                 buildOwnsView = Boolean(builtSnapshot);
                 if (buildOwnsView) {
@@ -1394,7 +1419,7 @@ export const initCodeLivePreview = ({ getCompileEngine = () => "lualatex", getMo
         // with the Live state: a PDF tab this Build has just opened applies it
         // once its viewer is ready, and late responses redistribute it unchanged.
         const built = sourceChanged ? null : currentSession();
-        builtSnapshot = built ? { sessionKey: built.sessionKey, editVersion: sourceEditVersion } : null;
+        builtSnapshot = built ? { sessionKey: built.sessionKey, editVersion: sourceEditVersion, chapter: chapterInFront } : null;
         buildOwnsView = Boolean(builtSnapshot);
         if (buildOwnsView)
             buildViewVersion += 1;

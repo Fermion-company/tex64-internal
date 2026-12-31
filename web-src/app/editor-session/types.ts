@@ -21,6 +21,9 @@ export type EditorGroupState = {
   editor: unknown | null;
   openTabs: string[];
   automaticPreviewPath?: string;
+  /** PDF tabs the app put in this pane (the automatic paper, a Build's, a Jump's); one the person opens
+   * themselves is theirs from then on. */
+  paperTabs?: Set<string>;
   currentFilePath: string | null;
   currentFileSavedContent: string | null;
   isDirty: boolean;
@@ -218,6 +221,9 @@ export type EditorSessionApi = {
   getSaveStatus: () => SaveStatus;
   loadWorkspaceTextModel: (path: string) => Promise<boolean>;
   requestOpenFile: (path: string, groupKey: EditorGroupKey, force?: boolean, position?: TabPosition) => boolean;
+  /** Opens the PDF a Jump shows beside its manuscript: a new tab, or a Build's own, is that manuscript's
+   * paper, which the next one's replaces; a tab the person opened stays theirs. */
+  openPaper: (path: string, groupKey: EditorGroupKey) => boolean;
   jumpToFileLine: (
     path: string,
     line: number,

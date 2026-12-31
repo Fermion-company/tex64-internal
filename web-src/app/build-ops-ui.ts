@@ -101,6 +101,8 @@ type BuildOpsDeps = {
     groupKey: EditorGroupKey,
     force?: boolean
   ) => boolean;
+  /** Opens the PDF beside its manuscript, as that manuscript's paper unless the tab is the person's. */
+  openPaper?: (path: string, groupKey: EditorGroupKey) => boolean;
   getSplitViewEnabled: () => boolean;
   setSplitViewEnabled: (enabled: boolean) => void;
   contextMenu: ContextMenuApi;
@@ -1284,7 +1286,8 @@ export const initBuildOpsUi = (
         if (pdfPath) {
           const hasPdfTab = openedGroup.openTabs.includes(pdfPath);
           if (!hasPdfTab || openedGroup.currentFilePath !== pdfPath) {
-            deps.requestOpenFile(pdfPath, openedGroup.key, true);
+            if (deps.openPaper) deps.openPaper(pdfPath, openedGroup.key);
+            else deps.requestOpenFile(pdfPath, openedGroup.key, true);
           }
         }
         const syncPayload: PdfSyncPayload = {

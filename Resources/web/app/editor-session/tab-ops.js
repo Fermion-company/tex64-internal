@@ -1,5 +1,6 @@
 export const createEditorSessionTabOps = (runtime, coreOps, splitViewOps, bufferOps, deps) => {
     const closeTab = (group, path) => {
+        var _a, _b;
         const index = group.openTabs.indexOf(path);
         if (index === -1) {
             return;
@@ -15,12 +16,18 @@ export const createEditorSessionTabOps = (runtime, coreOps, splitViewOps, buffer
         }
         if (group.automaticPreviewPath === path)
             delete group.automaticPreviewPath;
+        (_a = group.paperTabs) === null || _a === void 0 ? void 0 : _a.delete(path);
         group.openTabs = group.openTabs.filter((entry) => entry !== path);
         if (path === group.currentFilePath) {
             if (group.openTabs.length > 0) {
                 const nextIndex = Math.min(index, group.openTabs.length - 1);
                 const nextPath = group.openTabs[nextIndex];
-                deps.requestOpenFile(nextPath, group.key, true);
+                // (a paper the app put there is not the person's for coming to the
+                // front this way: the next manuscript's still takes its place)
+                if (deps.openPaper && ((_b = group.paperTabs) === null || _b === void 0 ? void 0 : _b.has(nextPath)))
+                    deps.openPaper(nextPath, group.key);
+                else
+                    deps.requestOpenFile(nextPath, group.key, true);
             }
             else {
                 group.currentFilePath = null;

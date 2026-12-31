@@ -45,6 +45,8 @@ type OpenRequest = {
   wasOpen?: boolean;
   // The automatic PDF shown beside a manuscript (openFirstPreview).
   firstPreview?: boolean;
+  // The PDF a Jump opens beside its manuscript, as that manuscript's paper (openPaper).
+  paper?: boolean;
   // A background read shared with a foreground one: whether its tab appears
   // when the foreground selection moves on (false: a model only, for a paper edit).
   showTab?: boolean;
@@ -1112,7 +1114,11 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
 
   // The PDF shown automatically beside a manuscript (openFirstPreview). It
   // takes an empty secondary pane, or replaces the previous automatic one;
-  // a file the person opens there ends it.
+  // a file the person opens there ends it. The PDF a Build or a Jump puts
+  // there is that manuscript's paper too (showsPaper, paperTabs): the next
+  // manuscript's takes its place. Opened as the person's own, a chapter built
+  // by itself kept the pane when another chapter came to the front, and the
+  // book's Live paper had nowhere to go. A tab the person opened is never one.
   const cancelPendingFirstPreview = () => {
     state.pendingOpenRequests = state.pendingOpenRequests.filter(request => !request.firstPreview);
   };
@@ -1124,8 +1130,28 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
   };
   const replaceFirstPreview = (group: EditorGroupState, path: string) => {
     const previous = group.automaticPreviewPath;
-    if (previous && previous !== path) group.openTabs = group.openTabs.filter(tab => tab !== previous);
+    if (previous && previous !== path) {
+      group.openTabs = group.openTabs.filter(tab => tab !== previous);
+      group.paperTabs?.delete(previous);
+    }
+    // (a tab of this very PDF the person opened shows it, and stays theirs)
+    if (previous !== path && group.openTabs.includes(path) && !group.paperTabs?.has(path)) delete group.automaticPreviewPath;
+    else markPaper(group, path);
+  };
+  // (a tab that was there and is none the app put there is the person's. No
+  // tab is closed for a Build's or a Jump's paper: two documents built one
+  // after the other keep both of their PDFs, each still a paper)
+  const showsPaper = (group: EditorGroupState, path: string) => group.key === "secondary" &&
+    (group.automaticPreviewPath === path || !group.openTabs.includes(path) || group.paperTabs?.has(path) === true);
+  // (the tab that was the automatic one until now stays among paperTabs: it
+  // is the automatic one again when its manuscript's paper comes back)
+  const markPaper = (group: EditorGroupState, path: string) => {
+    (group.paperTabs ??= new Set()).add(path);
     group.automaticPreviewPath = path;
+  };
+  const markByHand = (group: EditorGroupState, path: string) => {
+    delete group.automaticPreviewPath;
+    group.paperTabs?.delete(path);
   };
 
   const openInPane = (
@@ -1134,6 +1160,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
     force: boolean,
     position: TabPosition | undefined,
     firstPreview: boolean,
+    paper = false,
   ) => {
     const preferredGroup = getEditorGroup(groupKey);
     const preferredGroupHasPath =
@@ -1150,9 +1177,10 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
       // Not a selection: it never makes the pane's latest selection stale.
       return sendOpenRequest({ id: ++nextOpenRequestId, path, group: resolvedGroupKey, firstPreview: true });
     }
+    paper = paper && showsPaper(group, path);
     if (group.key === "secondary") {
       cancelPendingFirstPreview();
-      delete group.automaticPreviewPath;
+      if (!paper) markByHand(group, path);
     }
     // The same selection still being read: that read answers this one too.
     const latest = latestOpen.get(resolvedGroupKey);
@@ -1172,6 +1200,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
     const request: OpenRequest = {
       id: ++nextOpenRequestId, path, group: resolvedGroupKey, position,
       wasOpen: group.openTabs.includes(path),
+      ...(paper ? { paper } : {}),
     };
     latestOpen.set(resolvedGroupKey, request);
     if (state.pendingReveal?.group === resolvedGroupKey && state.pendingReveal.path !== path) {
@@ -1199,6 +1228,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
 
   const requestOpenFile = (path: string, groupKey: EditorGroupKey, force = false, position?: TabPosition) =>
     openInPane(path, groupKey, force, position, false);
+  const openPaper = (path: string, groupKey: EditorGroupKey) => openInPane(path, groupKey, true, undefined, false, true);
 
   // `showTab` false: only the model is wanted (a paper edit in an unopened
   // file); a tab appears only if a selection of that file shares the read.
@@ -1538,6 +1568,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
     }
     if (!payload.path) return false;
     let pendingEntry: OpenRequest | null = null;
+    let answersOwnSelection = false;
     if (payload.openRequestId !== undefined) {
       const index = state.pendingOpenRequests.findIndex(
         (entry) => entry.id === payload.openRequestId && entry.path === payload.path
@@ -1554,6 +1585,9 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
       // An older internal sender (no request ID) answers a selection of the
       // same file still waiting, as before request IDs: nothing is left
       // pending for it (requestInitialOpen waits on pending selections).
+      // (a Build's PDF that answers the person's own selection of it is theirs)
+      answersOwnSelection = state.pendingOpenRequests.some((entry) =>
+        entry.path === payload.path && !entry.background && !entry.firstPreview && !entry.paper);
       state.pendingOpenRequests = state.pendingOpenRequests.filter((entry) =>
         entry.path !== payload.path || entry.background || entry.firstPreview);
     }
@@ -1650,7 +1684,10 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
       }
       if (kind === "image" || kind === "pdf") {
         // A file opened by hand is no longer the automatic preview.
-        delete targetGroup.automaticPreviewPath;
+        const paper = pendingEntry ? pendingEntry.paper === true
+          : kind === "pdf" && Boolean(payload.buildPreview) && !answersOwnSelection && showsPaper(targetGroup, path);
+        if (paper) markPaper(targetGroup, path);
+        else markByHand(targetGroup, path);
         const liveOnly = kind === "pdf" && !payload.data && deps.isLivePaper(path);
         applyViewerFile(targetGroup, path, liveOnly ? "unbuilt-pdf" : kind, payload.data, payload.mimeType, position);
       } else if (kind === "unsupported") {
@@ -1806,6 +1843,7 @@ export const createEditorSessionFileOps = (ctx: FileOpsDeps) => {
       return true;
     },
     requestOpenFile,
+    openPaper,
     requestOpenFileInBackground,
     captureFormatTarget,
     saveCurrentFile,

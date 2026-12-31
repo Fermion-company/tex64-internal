@@ -1054,7 +1054,10 @@ export const initBuildOpsUi = (context, deps) => {
                 if (pdfPath) {
                     const hasPdfTab = openedGroup.openTabs.includes(pdfPath);
                     if (!hasPdfTab || openedGroup.currentFilePath !== pdfPath) {
-                        deps.requestOpenFile(pdfPath, openedGroup.key, true);
+                        if (deps.openPaper)
+                            deps.openPaper(pdfPath, openedGroup.key);
+                        else
+                            deps.requestOpenFile(pdfPath, openedGroup.key, true);
                     }
                 }
                 const syncPayload = {

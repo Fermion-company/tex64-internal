@@ -29,7 +29,7 @@ export const initEditorSession = (context, deps) => {
         });
     });
     const tabStateOps = createEditorSessionTabStateOps(runtime);
-    const { applyFormattedContent, cancelPendingFirstPreview, openFirstPreview, openKeptPreview, requestOpenFile, requestOpenFileInBackground, captureFormatTarget, saveCurrentFile, saveDirtyFiles, scheduleAutoSave, getSaveStatus, handleOpenFileResult, clearOpenRequests, handleSaveResult, clearContentConflicts, holdSaves, unholdSaves, lastTypedAt, mergesCleanly, disturbsTyping, } = createEditorSessionFileOps({
+    const { applyFormattedContent, cancelPendingFirstPreview, openFirstPreview, openKeptPreview, requestOpenFile, openPaper, requestOpenFileInBackground, captureFormatTarget, saveCurrentFile, saveDirtyFiles, scheduleAutoSave, getSaveStatus, handleOpenFileResult, clearOpenRequests, handleSaveResult, clearContentConflicts, holdSaves, unholdSaves, lastTypedAt, mergesCleanly, disturbsTyping, } = createEditorSessionFileOps({
         deps: runtime.deps,
         editorGroups: runtime.editorGroups,
         monacoModels: runtime.monacoModels,
@@ -57,6 +57,7 @@ export const initEditorSession = (context, deps) => {
     });
     const tabOps = createEditorSessionTabOps(runtime, coreOps, splitViewOps, bufferOps, {
         requestOpenFile,
+        openPaper,
     });
     const navigationOps = createEditorSessionNavigationOps(runtime, coreOps, issueOps, {
         applyFormattedContent,
@@ -493,6 +494,7 @@ export const initEditorSession = (context, deps) => {
         openFirstPreview,
         openKeptPreview,
         requestOpenFile,
+        openPaper,
         jumpToFileLine: navigationOps.jumpToFileLine,
         jumpToLocation: navigationOps.jumpToLocation,
         applyFormattedContent,

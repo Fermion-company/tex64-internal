@@ -15,6 +15,7 @@ export const createEditorSessionTabOps = (
   bufferOps: EditorSessionBufferOps,
   deps: {
     requestOpenFile: (path: string, groupKey: EditorGroupKey, force?: boolean) => boolean;
+    openPaper?: (path: string, groupKey: EditorGroupKey) => boolean;
   }
 ): EditorSessionTabOps => {
   const closeTab = (group: EditorGroupState, path: string) => {
@@ -32,12 +33,16 @@ export const createEditorSessionTabOps = (
       bufferOps.cacheCurrentBuffer(group);
     }
     if (group.automaticPreviewPath === path) delete group.automaticPreviewPath;
+    group.paperTabs?.delete(path);
     group.openTabs = group.openTabs.filter((entry) => entry !== path);
     if (path === group.currentFilePath) {
       if (group.openTabs.length > 0) {
         const nextIndex = Math.min(index, group.openTabs.length - 1);
         const nextPath = group.openTabs[nextIndex];
-        deps.requestOpenFile(nextPath, group.key, true);
+        // (a paper the app put there is not the person's for coming to the
+        // front this way: the next manuscript's still takes its place)
+        if (deps.openPaper && group.paperTabs?.has(nextPath)) deps.openPaper(nextPath, group.key);
+        else deps.requestOpenFile(nextPath, group.key, true);
       } else {
         group.currentFilePath = null;
         group.currentFileSavedContent = null;

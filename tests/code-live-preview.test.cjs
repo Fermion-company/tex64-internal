@@ -42,7 +42,7 @@ const createClock = () => {
   };
 };
 
-const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null, initialText = "initial", holdPushes = false } = {}) => {
+const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile = null, dirty = true, limitedAtStart = false, documentResolution = {}, failingStart = null, initialText = "initial", holdPushes = false, windowed = false } = {}) => {
   const clock = createClock();
   const pdfCompiles = [], pdfPapers = [], commandChecks = [], errors = [];
   let unavailable = null, pdfError = null, pdfWarning = null;
@@ -105,7 +105,7 @@ const setup = async ({ ready = true, initialPath = "/project/main.tex", rootFile
         }
         if (heldPushes) return new Promise(resolve => heldPushes.push(() => resolve({ ok: true, url: "http://preview", srcRev: pushes.length, windowed: true })));
         if (limited) return Promise.resolve({ ok: true, limited: true, pages: 389, ...(limited === "pending" ? { pending: true } : {}) });
-        return Promise.resolve({ ok: true, url: "http://preview", srcRev: pushes.length });
+        return Promise.resolve({ ok: true, url: "http://preview", srcRev: pushes.length, ...(windowed ? { windowed: true } : {}) });
       },
       async inFront(payload) { fronts.push(payload); },
       edit(payload) {
@@ -789,4 +789,81 @@ test("a paper the engine finishes while a Build holds the pane is not shown", as
   h.buildSuccess();
   h.openingPaper({ sync, data: "FINISHED" });
   assert.deepEqual(papers, []);
+});
+
+// A long book keeps one chapter live, and Live shows the chapter it moves to.
+// After a Build the pane holds the Build's PDF until something is typed: it
+// stood where the Build left it (the cover, built from the book's own file)
+// whichever chapter came to the front, and Live took that place over.
+const built = async (options = {}) => {
+  const root = "/project/main.tex", one = "/project/tex/one.tex", two = "/project/tex/two.tex";
+  const followed = [];
+  const h = await setup({ initialPath: one, rootFile: root, dirty: false, ...options,
+    documentResolution: { getDocumentFor: () => root,
+      followInBuiltPaper: (path, document, pdf) => followed.push(document === root && pdf === "/project/main.pdf" ? path : [path, document, pdf]) } });
+  const front = async (path) => { h.switchFile(path, path); h.poll(); await h.clock.advance(16); };
+  const build = () => h.buildState({ state: "success", workspaceRoot: "/project", targetFile: root });
+  return { h, root, one, two, followed, front, build };
+};
+
+test("while a Build's paper is up, a chapter of a long book that comes to the front is shown in it", async () => {
+  const { h, root, one, two, followed, front, build } = await built({ windowed: true });
+  await front(two);
+  assert.deepEqual(followed, [], "Live moves its own paper");
+  build();
+  await front(one);
+  assert.deepEqual(followed, [one]);
+  h.poll();
+  await h.clock.advance(16);
+  assert.deepEqual(followed, [one], "once for a move");
+  await front(root);
+  assert.deepEqual(followed, [one], "the book's own file is no chapter of it");
+  await front(two);
+  assert.deepEqual(followed, [one, two]);
+  // back in the chapter the paper shows, from the PDF's own tab or a .bib:
+  // no move, the paper stays where the reader scrolled it
+  for (const other of ["/project/main.pdf", "/project/refs.bib", root]) {
+    await front(other);
+    await front(two);
+  }
+  assert.deepEqual(followed, [one, two]);
+  // typed: Live has the paper again
+  h.type("x" + two, [0, 0, "x"]);
+  await h.clock.advance(50);
+  await front(one);
+  assert.deepEqual(followed, [one, two]);
+});
+
+test("the chapter in front when the Build was made is the one its paper shows", async () => {
+  const { one, two, followed, front, build } = await built({ windowed: true });
+  build();
+  await front("/project/main.pdf");
+  await front(one);
+  assert.deepEqual(followed, [], "the same chapter");
+  await front(two);
+  assert.deepEqual(followed, [two]);
+});
+
+// (with the PDF's tab, a .bib or the log in front as the Build ended, the
+// chapter the reader came back to counted as another one, and the PDF they
+// had scrolled meanwhile was moved)
+test("a Build that ends while another file is in front is still of the chapter last in front", async () => {
+  for (const other of ["/project/main.pdf", "/project/refs.bib", "/project/main.log"]) {
+    const { one, two, followed, front, build } = await built({ windowed: true });
+    await front(two);
+    await front(other);
+    build();
+    await front(two);
+    assert.deepEqual(followed, [], other);
+    await front(one);
+    assert.deepEqual(followed, [one], other);
+  }
+});
+
+test("a document Live shows whole stays where its Build left it when another file comes to the front", async () => {
+  const { one, two, followed, front, build } = await built();
+  build();
+  await front(two);
+  await front(one);
+  assert.deepEqual(followed, []);
 });

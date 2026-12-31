@@ -30,6 +30,13 @@ export const needsBuildAction = ({ afterBuild, building, targetFile, runningTarg
     return targetFile && runningTarget && targetFile !== runningTarget ? "queue" : "follow";
 };
 /**
+ * While a Build's PDF holds the pane, a chapter of a long book that comes to
+ * the front is shown in it, as Live shows the chapter it moves to. Only where
+ * that PDF is what the pane shows now: a pane the person closed, their own
+ * tab in front of it, or the PDF in a window of its own is left as it is.
+ */
+export const followsBuiltPaper = ({ windowMode, splitOpen, paneFile, paneMode, pdfPath, lastBuilt, document }) => !windowMode && splitOpen && Boolean(pdfPath) && paneFile === pdfPath && paneMode === "pdf" && lastBuilt === document;
+/**
  * A Jump parked until another document's Build ends is made only while the
  * reader is still where it was asked for: that file in front, its tab open.
  */

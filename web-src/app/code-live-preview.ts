@@ -114,6 +114,7 @@ export const initCodeLivePreview = ({
   showFirstPaper,
   showKeptPaper,
   closeFirstPaper,
+  followInBuiltPaper,
 }: {
   getCompileEngine?: () => string;
   getMonacoApi: () => Record<string, unknown> | null;
@@ -137,6 +138,8 @@ export const initCodeLivePreview = ({
   // With no data: whether the kept paper could be shown at all.
   showKeptPaper?: (target: LivePreviewTarget, data: string | null) => boolean;
   closeFirstPaper: (switchingDocument: boolean) => void;
+  /** Shows the place of `path`'s caret in the PDF (`pdfPath`) the Build of `document` made, which holds the pane. */
+  followInBuiltPaper?: (path: string, document: string, pdfPath: string | undefined) => void;
 }) => {
   // The document the live paper follows, decided like a Build: a file that is
   // a document itself (\documentclass … \begin{document}) is its own root even
@@ -327,7 +330,12 @@ export const initCodeLivePreview = ({
   let latestInputAtEpochMs = 0;
   // Session and edit version a completed Build typeset. Dirty-only buffers
   // cannot tell a saved edit from the Build's source, so edits are counted.
-  let builtSnapshot: { sessionKey: string; editVersion: number } | null = null;
+  // (`chapter`: the manuscript file last shown in the Build's paper)
+  let builtSnapshot: { sessionKey: string; editVersion: number; chapter?: string | null } | null = null;
+  // The chapter of a book shown chapter by chapter that was last in front:
+  // the one a Build's paper is of, also when its PDF's tab, a .bib or the log
+  // is in front as the Build ends.
+  let chapterInFront: string | null = null;
   let sourceEditVersion = 0;
   let buildStartEditVersion: number | null = null;
   let sourceRefreshPending = false;
@@ -996,6 +1004,7 @@ export const initCodeLivePreview = ({
     if (limitedSessionKey === session.sessionKey && !usingPdf()) return;
     retireObsoleteSession(session.sessionKey);
     const sessionChanged = session.sessionKey !== queuedSessionKey;
+    let chapterMoved = false;
     if (usingPdf()) {
       if (!sessionChanged && !sourceRefreshPending && queuedEditVersion === sourceEditVersion) return;
     } else {
@@ -1003,6 +1012,7 @@ export const initCodeLivePreview = ({
       // keeps the chapter in front live.
       const windowMoved = windowed && session.current?.path !== queuedActivePath;
       if (!sessionChanged && !sourceRefreshPending && !windowMoved) return;
+      chapterMoved = windowMoved && !sessionChanged;
       // After a failure the same document is asked for again only later.
       if (sessionChanged && Date.now() < pushRetryAfter && !sourceRefreshPending) return;
     }
@@ -1010,6 +1020,23 @@ export const initCodeLivePreview = ({
     // from the one it typeset; that push carries the release.
     const changedSinceBuild = Boolean(builtSnapshot) && (sourceRefreshPending ||
       session.sessionKey !== builtSnapshot?.sessionKey || sourceEditVersion !== builtSnapshot?.editVersion);
+    // Live shows the chapter it moves to. While the Build's PDF holds the
+    // pane, nothing did: it stood where the Build left it (the cover, built
+    // from the book's own file) whichever chapter came to the front, and the
+    // first key typed there gave Live that place. The book's own file is no
+    // chapter of it: Live keeps its chapter then, and so does this. Back in
+    // the chapter already shown (from the PDF's own tab, a .bib, the book's
+    // file), the paper stays where the reader has it.
+    const front = session.current?.path;
+    if (sessionChanged) chapterInFront = null;
+    if (front && /\.tex$/i.test(front) && session.rootFile && !sameFilePath(front, session.rootFile)) {
+      if (chapterMoved && buildOwnsView && !changedSinceBuild && builtSnapshot &&
+          !(builtSnapshot.chapter && sameFilePath(front, builtSnapshot.chapter))) {
+        builtSnapshot.chapter = front;
+        followInBuiltPaper?.(front, session.rootFile, session.target?.pdfPath);
+      }
+      chapterInFront = front;
+    }
     if (session.target && firstPaperSession !== session.sessionKey && keptPendingFor !== session.sessionKey) {
       const saved = Boolean(hasSavedPaper?.(session.target));
       const asked = sessionChanged && !usingPdf() && offerKeptPaper(session.sessionKey, session.target, saved);
@@ -1309,7 +1336,7 @@ export const initCodeLivePreview = ({
       if (detail.previousPdf === true && !targetIsVisible && !buildOwnsView) {
         const session = currentSession();
         builtSnapshot = session
-          ? { sessionKey: session.sessionKey, editVersion: sourceEditVersion }
+          ? { sessionKey: session.sessionKey, editVersion: sourceEditVersion, chapter: chapterInFront }
           : null;
         buildOwnsView = Boolean(builtSnapshot);
         if (buildOwnsView) {
@@ -1331,7 +1358,7 @@ export const initCodeLivePreview = ({
     // with the Live state: a PDF tab this Build has just opened applies it
     // once its viewer is ready, and late responses redistribute it unchanged.
     const built = sourceChanged ? null : currentSession();
-    builtSnapshot = built ? { sessionKey: built.sessionKey, editVersion: sourceEditVersion } : null;
+    builtSnapshot = built ? { sessionKey: built.sessionKey, editVersion: sourceEditVersion, chapter: chapterInFront } : null;
     buildOwnsView = Boolean(builtSnapshot);
     if (buildOwnsView) buildViewVersion += 1;
     liveExpectedSrcRev = null;

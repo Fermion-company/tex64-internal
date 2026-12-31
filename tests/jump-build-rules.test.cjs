@@ -68,3 +68,21 @@ test("the re-check's line is a line of the text the Jump was made in", () => {
   assert.equal(recheckText({ jump, file: "main.tex", line: 9, current: "typed since" }), "typed since");
   assert.equal(recheckText({ jump: null, file: "ch.tex", line: 1, current: undefined }), undefined);
 });
+
+// The chapter that comes to the front is shown in the Build's PDF by a Jump,
+// and a Jump opens the pane and the PDF's tab, or raises the PDF's window.
+test("a chapter is followed in the Build's PDF only where that PDF is what the pane shows", () => {
+  const { followsBuiltPaper } = exported;
+  const shown = { windowMode: false, splitOpen: true, paneFile: "main.pdf", paneMode: "pdf", pdfPath: "main.pdf", lastBuilt: "main.tex", document: "main.tex" };
+  assert.equal(followsBuiltPaper(shown), true);
+  // the person closed the pane, or has a tab of their own in front
+  assert.equal(followsBuiltPaper({ ...shown, splitOpen: false }), false);
+  assert.equal(followsBuiltPaper({ ...shown, paneFile: "figures/plot.pdf" }), false);
+  assert.equal(followsBuiltPaper({ ...shown, paneFile: null }), false);
+  assert.equal(followsBuiltPaper({ ...shown, paneFile: "notes.txt", paneMode: "text" }), false);
+  // the PDF in a window of its own: every chapter move would raise it
+  assert.equal(followsBuiltPaper({ ...shown, windowMode: true }), false);
+  // the last Build was of another document
+  assert.equal(followsBuiltPaper({ ...shown, lastBuilt: "tex/one.tex" }), false);
+  assert.equal(followsBuiltPaper({ ...shown, pdfPath: undefined, paneFile: null }), false);
+});

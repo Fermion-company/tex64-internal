@@ -39,6 +39,7 @@ import { initBlockInputUi } from "./app/blocks/input-ui.js";
 import { initMathLive } from "./app/blocks/mathlive.js";
 import { initBlockInsertFlow } from "./app/blocks/insert-flow.js";
 import { initBuildOpsUi } from "./app/build-ops-ui.js";
+import { followsBuiltPaper } from "./app/jump-build-rules.js";
 import { initIssuesUi } from "./app/issues-ui.js";
 import { initOutlineUi } from "./app/outline-ui.js";
 import { initRootSelectorUi } from "./app/root-selector-ui.js";
@@ -863,6 +864,16 @@ export const initMain = () => {
                 else
                     editorSession.closeTab(right, path);
             },
+            // (a Jump of the Build's own kind: on the PDF of the document last built,
+            // and silent where the line has no place)
+            followInBuiltPaper: (path, document, pdfPath) => {
+                const right = editorSession.getEditorGroup("secondary");
+                if (followsBuiltPaper({
+                    windowMode: settingsUi.getPdfViewerMode() === "window", splitOpen: editorSession.getSplitViewEnabled(),
+                    paneFile: right.currentFilePath, paneMode: right.viewer.getViewerMode(), pdfPath, lastBuilt: lastBuildMainFile, document,
+                }))
+                    buildOps === null || buildOps === void 0 ? void 0 : buildOps.requestSynctexForward(path, { fallbackToTop: false, source: "auto-build" });
+            },
             getLastBuildTarget: () => lastBuildMainFile,
             getDocumentFor: (path) => documentOwnerOf(path),
             getDocumentsIncluding: (path) => {
@@ -1173,6 +1184,7 @@ export const initMain = () => {
             setPendingBuildIssuesFocus: (value) => setPendingBuildIssuesFocus(value),
             getEditorGroups: () => editorSession.getEditorGroups(),
             requestOpenFile: editorSession.requestOpenFile,
+            openPaper: editorSession.openPaper,
             getSplitViewEnabled: () => editorSession.getSplitViewEnabled(),
             setSplitViewEnabled: (enabled) => editorSession.setSplitViewEnabled(enabled),
             contextMenu,
