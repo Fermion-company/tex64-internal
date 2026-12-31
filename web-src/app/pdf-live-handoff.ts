@@ -276,6 +276,14 @@ export const livePaperPresentableFor = (
   return applied && (data.ready === true || data.presentationPending === false || canonicalCovers);
 };
 
+/** A static PDF whose first page has not left the top of its viewport stands
+ * where it opened, not at a place the reader chose. With nothing carried from
+ * it yet there is no place to hand over: Live opens at its own, the start too,
+ * or in a long book the chapter in front (handed the start, that book's Live
+ * came up on the cover, away from the chapter being typed in). */
+export const staticHoldsNoPlace = (firstPageTop: unknown, viewportTop: unknown, carried: unknown): boolean =>
+  !carried && Number.isFinite(Number(firstPageTop)) && Number(firstPageTop) >= Number(viewportTop) - 1;
+
 /** A reset's cover still stands where it put the reader's live place (its
  * own placement scrolls do not move it): the toolbar keeps the live page
  * then, PDF.js would name its most visible page instead of the top one. */

@@ -27,6 +27,7 @@ import {
   liveReaderPlace,
   liveSyncOnLandingPage,
   resolveLiveViewportTarget,
+  staticHoldsNoPlace,
   stepLiveViewportHandoff,
 } from "./app/pdf-live-handoff.js";
 
@@ -2877,6 +2878,23 @@ const initPdfViewer = () => {
     const viewportX = (scrollRect.left + scrollEl.clientWidth / 2 - pageRect.left - contentOffset.left) / viewportWidth;
     return { page, x: 0, y: paperY, blockY: paperY, blockHeight: 0, marker: false, viewportWidth, viewportX };
   };
+  // (staticHoldsNoPlace: a static PDF still at its start has no reader's place)
+  const staticAtStart = (carried) => {
+    const first = state.doc && scrollEl ? pdfViewer.getPageView(0)?.div : null;
+    return first instanceof HTMLElement &&
+      staticHoldsNoPlace(first.getBoundingClientRect().top + first.clientTop, scrollEl.getBoundingClientRect().top, carried);
+  };
+  // With no place handed over, the frame is still told how wide this PDF is
+  // drawn, as a goto-sync tells it (postLive): once per activation, on a
+  // snapshot of the still-covered frame, so that it is revealed at that width.
+  const tellStaticWidth = () => {
+    const target = liveFrame && liveFrame.contentWindow;
+    if (!target || !liveActivation || liveActivation.widthTold || isLive()) return;
+    const widths = staticPaperWidths();
+    if (!widths) return;
+    liveActivation.widthTold = true;
+    target.postMessage({ source: "tdom-host", activationId: liveActivation.id, action: "paper-width", ...widths }, "*");
+  };
   // A goto-sync the frame echoes back once it has scrolled to that paper point.
   const viewportHandoff = (sync) => ({
     sync: { ...sync, viewportToken: `${liveActivation?.id ?? "live"}:${++liveViewportTokenSequence}` },
@@ -2892,6 +2910,7 @@ const initPdfViewer = () => {
     // must reach the paper the reader has moved to, not the resume point.
     if (isLivePending()) {
       const previous = liveViewportHandoff;
+      if (staticAtStart(previous)) return;
       // A reset's cover where it was put (its own scroll there lands here
       // too): the reader's place taken from the live paper stands.
       if (coverHoldsReaderPage(previous, scrollEl.scrollTop)) return;
@@ -2993,7 +3012,10 @@ const initPdfViewer = () => {
     ? sync : { ...sync, page, blockY: 0, y: 0, blockHeight: 0 };
   const liveViewportPositioned = (data) => {
     const handoff = liveViewportHandoff;
-    if (!handoff) return true;
+    if (!handoff) {
+      tellStaticWidth();
+      return true;
+    }
     const epoch = liveActivation?.pendingDocumentEpoch ?? null;
     const step = stepLiveViewportHandoff(handoff, data, {
       now: performance.now(),
@@ -3327,7 +3349,7 @@ const initPdfViewer = () => {
     livePdfScale = null;
     // A new frame opens at its first page. Carry the static viewport so it
     // replaces the paper where the reader is, not at the document start.
-    const sync = reset?.sync ?? recoverySync ?? (!hold && state.doc ? captureStaticViewportSync() : null);
+    const sync = reset?.sync ?? recoverySync ?? (!hold && state.doc && !staticAtStart(null) ? captureStaticViewportSync() : null);
     liveViewportHandoff = sync && !pendingLiveSync ? viewportHandoff(sync) : null;
     document.body.classList.remove("is-live", "is-live-pending", "is-live-held");
     document.body.classList.add(hold ? "is-live-held" : "is-live-pending");

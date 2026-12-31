@@ -26,6 +26,7 @@ const {
   liveReaderPlace,
   resolveLiveViewportTarget,
   stepLiveViewportHandoff: step,
+  staticHoldsNoPlace,
 } = exported;
 
 const sync = (page) => ({ page, x: 0, y: 400, blockY: 400, blockHeight: 0, marker: false, viewportToken: "a:1" });
@@ -291,6 +292,69 @@ test("the cover is drawn as wide as the live paper, not at PDF.js's page width",
   assert.equal(coverScaleFor(640, 0), null);
 });
 
+// A saved PDF opened beside a chapter of a long book stood on its cover, and
+// Live, handed that place, came up on the cover too: the chapter being typed
+// in was nowhere in the pane.
+test("a static PDF still at its start hands Live no place; one the reader moved does", () => {
+  // its first page at (or below) the top of the viewport: where it opened
+  assert.equal(staticHoldsNoPlace(109, 100, null), true);
+  assert.equal(staticHoldsNoPlace(100, 100, null), true);
+  // scrolled: the first page's top is above the viewport's
+  assert.equal(staticHoldsNoPlace(40, 100, null), false);
+  assert.equal(staticHoldsNoPlace(-5200, 100, null), false);
+  // back at the start after a place was carried: that is the reader's place now
+  assert.equal(staticHoldsNoPlace(109, 100, { sync: { page: 7 } }), false);
+  // no first page to measure: nothing is concluded
+  assert.equal(staticHoldsNoPlace(undefined, 100, null), false);
+  assert.equal(staticHoldsNoPlace(NaN, 100, null), false);
+  const host = fs.readFileSync(require.resolve("../Resources/web/pdf-viewer.js"), "utf8");
+  // the activation asks it too
+  assert.match(host, /!hold && state\.doc && !staticAtStart\(null\) \? captureStaticViewportSync\(\)/);
+});
+
+// The viewer's own mirror of a pending Live (Resources/web/pdf-viewer.js).
+test("the mirror of a pending Live carries a place only from a static PDF the reader moved; its width goes either way", () => {
+  const vm = require("node:vm");
+  const host = fs.readFileSync(require.resolve("../Resources/web/pdf-viewer.js"), "utf8");
+  const span = (a, b) => host.slice(host.indexOf(a), host.indexOf(b, host.indexOf(a) + a.length));
+  class HTMLElement {}
+  const first = Object.assign(new HTMLElement(), { clientTop: 9, getBoundingClientRect: () => ({ top: 100 - scrolled }) });
+  let scrolled = 0;
+  const sent = [];
+  const state = vm.createContext({
+    HTMLElement, staticHoldsNoPlace, coverHoldsReaderPage, clearTimeout: () => {}, heldMirrorTimer: null,
+    state: { doc: {} }, pdfViewer: { getPageView: () => ({ div: first }) },
+    scrollEl: { getBoundingClientRect: () => ({ top: 100 }), get scrollTop() { return scrolled; } },
+    liveFrame: { contentWindow: { postMessage: (message) => sent.push([message.action, message.paperPx ?? null]) } },
+    liveActivation: { id: "a" }, liveViewportHandoff: null, liveViewportTokenSequence: 0,
+    isLive: () => false, isLiveHeld: () => false, isLivePending: () => true,
+    staticPaperWidths: () => ({ fitPx: 860, paperPx: 860 }),
+    captureStaticViewportSync: () => ({ page: scrolled > 0 ? 7 : 1, x: 0, y: 300 }),
+    postLive: (action, extra) => sent.push([action, extra.page]),
+  });
+  vm.runInContext(span("  const staticAtStart =", "  const scheduleHeldMirror =") +
+    span("  const liveViewportPositioned =", "  // After a Build") +
+    "\nthis.mirror = mirrorStaticViewportToHeldLive; this.positioned = liveViewportPositioned;", state);
+  // where it opened: no place, and the frame is told the width once, as its
+  // snapshots are judged (activateLive)
+  state.mirror();
+  assert.equal(state.liveViewportHandoff, null);
+  assert.deepEqual(sent, []);
+  assert.equal(state.positioned({ documentEpoch: 1 }), true);
+  assert.equal(state.positioned({ documentEpoch: 1 }), true);
+  assert.deepEqual(sent, [["paper-width", 860]]);
+  // the reader scrolls the PDF while Live is on its way: that place
+  scrolled = 5200;
+  state.mirror();
+  assert.equal(state.liveViewportHandoff.sync.page, 7);
+  assert.deepEqual(sent.at(-1), ["goto-sync", 7]);
+  // and back to the top: the top is their place now
+  scrolled = 0;
+  state.mirror();
+  assert.equal(state.liveViewportHandoff.sync.page, 1);
+  assert.deepEqual(sent.at(-1), ["goto-sync", 1]);
+});
+
 // The viewer's own reveal (Resources/web/pdf-viewer.js), run against
 // snapshots: two animation frames lie between the snapshot that confirms the
 // handoff and the stacking change, and the frame keeps posting meanwhile
@@ -317,6 +381,8 @@ test("the handoff holds until the reveal: a snapshot that loses the point calls 
     opening: { clear: noop },
     // (the toolbar's Slides toggle)
     updateSlideToggle: noop,
+    // (a place is handed over here: the width goes with its goto-sync)
+    tellStaticWidth: noop,
   });
   vm.runInContext(span("  const cancelLiveReveal =", "  const cancelLiveErrorSurface =") +
     span("  const liveViewportPositioned =", "  // After a Build") +
