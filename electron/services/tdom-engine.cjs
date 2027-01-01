@@ -12,16 +12,26 @@
 
 const fs = require("node:fs");
 const crypto = require("node:crypto");
-const os = require("node:os");
 
-// Resident checkpoint ceiling by installed memory (see buildSpawnEnv).
-const defaultCheckpointCeiling = (totalMemoryBytes = os.totalmem()) => {
-  const gib = Number(totalMemoryBytes) / 2 ** 30;
-  if (!Number.isFinite(gib) || gib <= 0) return "8";
-  if (gib >= 48) return "48";
-  if (gib >= 24) return "24";
-  if (gib >= 12) return "12";
-  return "8";
+// The ceiling of resident checkpoints an engine is started with (see
+// buildSpawnEnv): as many as a quarter of the memory free at that moment
+// carries, at the 150 MB a dormant checkpoint comes to hold (100–200 MB each
+// on a 316-page book). Never under the 8 every machine has had, nor over the
+// 48 the largest were given. With no reading at all it is the least.
+// (By installed memory it was 12, 24 and 48 from 12, 24 and 48 GB: what this
+// gives when a little under half of such a machine is free. With 2.5 GB
+// free, 12 of them and the 2 GB of the active roots were more than there was.)
+const CHECKPOINT_SHARE = 1 / 4;
+const CHECKPOINT_BYTES = 150 * 2 ** 20;
+const MIN_CHECKPOINT_CEILING = 8;
+const MAX_CHECKPOINT_CEILING = 48;
+const checkpointCeilingFor = (availableBytes) => {
+  const free = Number(availableBytes);
+  if (availableBytes === null || availableBytes === undefined || !Number.isFinite(free) || free < 0) {
+    return String(MIN_CHECKPOINT_CEILING);
+  }
+  return String(Math.max(MIN_CHECKPOINT_CEILING,
+    Math.min(MAX_CHECKPOINT_CEILING, Math.floor(free * CHECKPOINT_SHARE / CHECKPOINT_BYTES))));
 };
 const path = require("node:path");
 const http = require("node:http");
@@ -332,7 +342,26 @@ class TdomEngineService {
   async firstPaper(rootPath) {
     const preferSaved = process.env.TEX64_REOPEN_PAPER === "saved" || !!await keptPaper(this.workDir, rootPath) &&
       await this.pageLimit.exceeds(rootPath, (await this.pageLimit.paperPages(rootPath.replace(/\.tex$/i, ".pdf")))?.pages);
-    return firstPaper(this.workDir, rootPath, { preferSaved });
+    return firstPaper(this.workDir, rootPath, { preferSaved, free: await this.availableMemory() });
+  }
+
+  // The memory free at this moment, or null when it cannot be read: the
+  // reading the page limit goes by (live-preview-page-limit.cjs), a few
+  // seconds old at most.
+  async memoryNow() {
+    let free = null;
+    try { free = await this.pageLimit.availableNow?.() ?? null; }
+    catch { /* null */ }
+    if (!(typeof free === "number" && Number.isFinite(free) && free >= 0)) return null;
+    this.lastAvailable = free;
+    return free;
+  }
+
+  // The same for the open of a document: a reading that fails is the last
+  // one that did not (the next open is measured again); null when there has
+  // been none.
+  async availableMemory() {
+    return await this.memoryNow() ?? this.lastAvailable ?? null;
   }
 
   // For the renderer: the kept paper's bytes when that is the one to show.
@@ -1087,7 +1116,9 @@ class TdomEngineService {
     return required.filter(name => !findCommandInDirs(name, dirs));
   }
 
-  buildSpawnEnv() {
+  // `available`: the memory free as the engine is started (its ceiling of
+  // checkpoints); the callers that only want the PATH leave it out.
+  buildSpawnEnv(available = null) {
     const poppler = getPopplerRuntime({ resourcesPath: this.resourcesPath });
     // A Finder-launched app may inherit only the system PATH.
     const inherited = [process.env.PATH,
@@ -1108,11 +1139,13 @@ class TdomEngineService {
       TDOM_SAMPLE: process.env.TDOM_SAMPLE || this.pickBootSample(),
       // The engine keeps min(ceiling, blocks + 1) resident checkpoints, so a
       // short document keeps every boundary and a long one keeps as many as
-      // this ceiling allows. The ceiling follows installed memory: a dormant
-      // fork ends up holding the pages the active root dirtied since it was
-      // taken, 100–200 MB each on a 316-page book (32 of them pushed a 16 GB
-      // Mac 7 GB into swap), next to ~2 GB active roots.
-      TDOM_MAX_CHECKPOINTS: process.env.TDOM_MAX_CHECKPOINTS || defaultCheckpointCeiling(),
+      // this ceiling allows. The ceiling follows the memory free as the
+      // engine is started (checkpointCeilingFor): a dormant fork ends up
+      // holding the pages the active root dirtied since it was taken,
+      // 100–200 MB each on a 316-page book (32 of them pushed a 16 GB Mac
+      // 7 GB into swap), next to ~2 GB active roots. The engine takes it with
+      // its environment, once: it is not read again for a later document.
+      TDOM_MAX_CHECKPOINTS: process.env.TDOM_MAX_CHECKPOINTS || checkpointCeilingFor(available),
       // Real output-routine shipping is the fast exact-page successor to
       // glyph overlays. It runs off the keystroke path and fails closed to
       // the ordinary canonical compile for unsupported preambles.
@@ -1150,6 +1183,10 @@ class TdomEngineService {
   async startProcess(generation = this.lifecycleGeneration) {
     const port = await findAvailablePort(this.preferredPort);
     this.assertLifecycle(generation);
+    // (a ceiling named by hand needs no reading; one that fails is none, not
+    // an older one: the engine keeps its ceiling for as long as it runs)
+    const available = process.env.TDOM_MAX_CHECKPOINTS ? null : await this.memoryNow();
+    this.assertLifecycle(generation);
     this.port = port;
     this.stderrTail = [];
     let proc;
@@ -1160,7 +1197,7 @@ class TdomEngineService {
       proc = this.spawnImpl(process.execPath, ["--require", preload, path.join(this.engineDir, MARKER)], {
         cwd: this.engineDir,
         stdio: ["ignore", "pipe", "pipe", "ipc"],
-        env: this.buildSpawnEnv(),
+        env: this.buildSpawnEnv(available),
         // (Windows: no console window for the engine or the TeX it starts)
         windowsHide: true,
       });
@@ -1287,7 +1324,7 @@ class TdomEngineService {
       // A document nothing can be shown of (push): the paper the engine
       // finishes before it has opened the document is its first.
       const finished = !canonicalBuild && this.finishedPapers && snapshot.finished
-        ? awaitFinishedPaper(this.url, pending.requestId, snapshot.finished) : null;
+        ? awaitFinishedPaper(this.url, pending.requestId, snapshot.finished, undefined, snapshot.free ?? null) : null;
       const opening = { snapshot, promise };
       this.inFlightOpen = opening;
       let opened;
@@ -1388,11 +1425,12 @@ class TdomEngineService {
     this.openingPaper?.invalidate();
     this.openingPaper = null;
     if (requiresOpen && this.openingPreview && onPaper && snapshot.projectRoot) {
+      // (it goes by the last reading of the free memory until this open has its own: run)
       const paper = this.openingPaper = new OpeningPaper(snapshot, payload.sync, withdrawn => {
         if (this.openingPaper === paper && generation === this.lifecycleGeneration && this.syncId === payload.sync) {
           onPaper({ sync: payload.sync, url: this.url, withdrawn: !!withdrawn });
         }
-      });
+      }, null, this.lastAvailable ?? null);
       snapshot.paper = paper;
     }
     const mainFile = snapshot.projectRoot && snapshot.filePath
@@ -1418,10 +1456,17 @@ class TdomEngineService {
       // holds it, the page watch follows its length.
       let opens = this.needsOpen(snapshot);
       if (!opens && this.windowedPath === normalizedPath && await this.fitsWhole(snapshot)) snapshot.fresh = opens = true;
-      const [length, first] = opens ? await Promise.all([
+      const [length, first, free] = opens ? await Promise.all([
         this.documentLength(snapshot),
         snapshot.paper ? this.firstPaper(snapshot.filePath).catch(() => null) : null,
-      ]) : [{ limited: false }, null];
+        this.availableMemory(),
+      ]) : [{ limited: false }, null, null];
+      // What the open may hold of a text or a paper goes by the memory that
+      // was free when it was asked for (tdom-opening-paper.cjs).
+      if (opens) {
+        snapshot.free = free;
+        if (snapshot.paper) snapshot.paper.free = free;
+      }
       snapshot.paper?.prepare(first?.shown);
       this.assertLifecycle(generation);
       const windowed = length.limited || (!opens && this.windowedPath === normalizedPath);
@@ -1880,6 +1925,7 @@ class TdomEngineService {
 
 module.exports = {
   TdomEngineService,
+  checkpointCeilingFor,
   DEFAULT_PORT,
   DEFAULT_DOCUMENT_OPEN_TIMEOUT_MS,
 };

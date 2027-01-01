@@ -6,7 +6,7 @@
 
 - ドライバは起動時の lualatex 数を記録し、そこから既定で80個を超えて増えると停止する。再起動シナリオはこの実行が起動したElectronの子で、現在のエンジンポートを使用するプロセスを終了する。
 - sandbox（既定 `testing/sandbox-pro`）の `main.tex` と `content/ch16.tex` のハッシュは既定値と一致すること（`MAIN_SHA`・`CH16_SHA` で変更可）。原本は複製して使い、書き換えない。
-- checkpoint の上限はアプリが搭載メモリで決める（16 GB なら 12）。`TDOM_MAX_CHECKPOINTS` を渡すとその run だけ固定できる。
+- checkpoint の上限は、アプリがエンジンを起動する時点の空きメモリから決める（空きの 1/4 を 1 つ 150 MB で割った数、8〜48）。run ごとに変わるので、比べるときは `TDOM_MAX_CHECKPOINTS` を渡して固定する。
 
 ## 実行
 

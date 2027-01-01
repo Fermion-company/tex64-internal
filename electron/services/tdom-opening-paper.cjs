@@ -3,10 +3,20 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const os = require("node:os");
 const path = require("node:path");
 
-const limit = Math.floor(os.totalmem() / 2048);
+// What the open of a document may hold of one text and of one paper: a share
+// of the memory free when it was asked for (`free`, bytes: tdom-engine.cjs
+// availableMemory), not of what the machine has. (By installed memory they
+// were a 2048th and a 64th: what these give when about half of the machine is
+// free.) With no reading at all, 1 GB is taken to be free: a paper of 32 MB
+// and a text of half a million characters are held, which ordinary documents
+// are within. (What Node calls free is no stand-in: on macOS it is the pages
+// nothing has touched, some tens of MB, and a paper of 4 MB was refused.)
+const UNREAD_FREE_BYTES = 2 ** 30;
+const freeBytes = free => (typeof free === "number" && Number.isFinite(free) && free >= 0 ? free : UNREAD_FREE_BYTES);
+// (a text goes to the engine whole up to this, in UTF-16; past it, its changed span)
+const textLimit = free => Math.floor(freeBytes(free) / 1024);
 const digest = source => crypto.createHash("sha256").update(source).digest("hex");
 
 // The engine keeps, in its work directory, the paper it last made of each
@@ -15,8 +25,8 @@ const digest = source => crypto.createHash("sha256").update(source).digest("hex"
 // host, which can show it before the engine has opened anything.
 const SCHEMA = 2;
 const HASH = /^[0-9a-f]{64}$/;
-// (a paper is held whole, twice, on its way to the viewer: by the machine)
-const paperLimit = Math.floor(os.totalmem() / 64);
+// (a paper is held whole, twice, on its way to the viewer: a 16th of what is free)
+const paperLimit = free => Math.floor(freeBytes(free) / 32);
 
 async function boundedRead(file, max) {
   const handle = await fs.promises.open(file, "r");
@@ -43,10 +53,11 @@ async function keptPaper(workDir, rootPath) {
   } catch { return null; }
 }
 
-// A PDF's bytes with their hash, or null (absent, unreadable, too large).
-async function paperBytes(file) {
+// A PDF's bytes with their hash, or null (absent, unreadable, too large for
+// the memory `free` now).
+async function paperBytes(file, free) {
   try {
-    const bytes = await boundedRead(file, paperLimit);
+    const bytes = await boundedRead(file, paperLimit(free));
     return bytes && { bytes, sha256: digest(bytes) };
   } catch { return null; }
 }
@@ -57,14 +68,15 @@ async function paperBytes(file) {
 //   { kept: { bytes, sha256 } | null, shown: sha256 | null }
 // `shown` is the paper the viewer starts on, by this rule: the engine makes
 // the first changes on that paper only (the viewer checks the bytes it has).
-async function firstPaper(workDir, rootPath, { preferSaved = false } = {}) {
+// `free`: the memory free at this moment (bytes).
+async function firstPaper(workDir, rootPath, { preferSaved = false, free = null } = {}) {
   const pdfPath = rootPath.replace(/\.tex$/i, ".pdf");
   const [named, saved] = await Promise.all([
     preferSaved ? null : keptPaper(workDir, rootPath),
-    pdfPath !== rootPath ? paperBytes(pdfPath) : null,
+    pdfPath !== rootPath ? paperBytes(pdfPath, free) : null,
   ]);
   if (named && named.sha256 !== saved?.sha256) {
-    const kept = await paperBytes(named.file);
+    const kept = await paperBytes(named.file, free);
     // (a save replaced it in between: the next open shows the new one)
     if (kept?.sha256 === named.sha256) return { kept, shown: kept.sha256 };
   }
@@ -77,11 +89,13 @@ async function firstPaper(workDir, rootPath, { preferSaved = false } = {}) {
 // the open with its answer. One that does not know the question answers
 // with the paper it has, of whatever document, and without that name.
 //   the PDF's bytes; null: none yet; false: there is none to take
-function finishedPaper(url, id, timeoutMs = 5_000) {
+// `free`: the memory that was free when the open was asked for (bytes).
+function finishedPaper(url, id, free = null, timeoutMs = 5_000) {
+  const max = paperLimit(free);
   return new Promise(resolve => {
-    const req = http.get(`${url}/canonical.pdf?opening=${encodeURIComponent(id)}&max=${paperLimit}`, res => {
+    const req = http.get(`${url}/canonical.pdf?opening=${encodeURIComponent(id)}&max=${max}`, res => {
       const size = Number(res.headers["content-length"]);
-      if (res.statusCode !== 200 || res.headers["x-tdom-opening"] !== id || !(size > 0 && size <= paperLimit)) {
+      if (res.statusCode !== 200 || res.headers["x-tdom-opening"] !== id || !(size > 0 && size <= max)) {
         resolve(res.statusCode === 404 ? null : false);
         return void req.destroy();
       }
@@ -102,10 +116,12 @@ function finishedPaper(url, id, timeoutMs = 5_000) {
 
 // Asks for that paper now and then, until it is there (`show(bytes)`, once)
 // or there is none to take. Returns what ends the asking: the open was answered.
-function awaitFinishedPaper(url, id, show, everyMs = 400) {
+// `free`: the memory that was free when the open was asked for, or a promise of it.
+function awaitFinishedPaper(url, id, show, everyMs = 400, free = null) {
   let timer = null, stopped = false;
+  const reading = Promise.resolve(free).catch(() => null);
   const ask = async () => {
-    const paper = await finishedPaper(url, id).catch(() => false);
+    const paper = await finishedPaper(url, id, await reading).catch(() => false);
     if (stopped) return;
     if (paper) {
       try { show(paper); } catch { /* the window it was for is gone */ }
@@ -122,14 +138,17 @@ function awaitFinishedPaper(url, id, show, everyMs = 400) {
 // offsets to the engine's authoritative stream.
 class OpeningPaper {
   // `saved(file)`: the text of a file as it is saved (nothing: no such file).
-  constructor(snapshot, sync, notify, saved = savedText) {
+  // `free`: the memory that was free when the open was asked for (bytes);
+  // the host sets it once it has read it (tdom-engine.cjs).
+  constructor(snapshot, sync, notify, saved = null, free = null) {
+    this.free = free;
     this.stream = crypto.randomUUID();
     this.snapshot = snapshot;
     this.sync = sync;
     this.notify = notify;
     this.source = snapshot.source;
     this.seq = 0;
-    this.saved = saved;
+    this.saved = saved ?? (file => savedText(file, paperLimit(this.free)));
     // The files other than the root that the editor holds a text of: path
     // to { open, text }, the text at the open (the one the engine opens
     // with: the editor's when it was not saved, else the saved one) and
@@ -255,6 +274,7 @@ class OpeningPaper {
     try {
       // For large books reuse the authoritative open request. Only the
       // changed span crosses the wire, even on the first preview.
+      const limit = textLimit(this.free);
       const pack = (text, base = this.snapshot.source) => {
         if (typeof text !== "string" || text.length * 2 <= limit) return text;
         let start = 0, a = base.length, b = text.length;
@@ -332,11 +352,12 @@ function spliced(text, changes) {
 }
 
 // A file's text as it is saved; "" when there is no such file (a text the
-// editor holds that was never saved), null when it cannot be read.
-function savedText(file) {
+// editor holds that was never saved), null when it cannot be read or is
+// more than `max` bytes.
+function savedText(file, max) {
   try {
-    if (fs.statSync(file).size > paperLimit) return null;
+    if (fs.statSync(file).size > max) return null;
     return fs.readFileSync(file, "utf8");
   } catch (error) { return error?.code === "ENOENT" ? "" : null; }
 }
-module.exports = { firstPaper, keptPaper, awaitFinishedPaper, OpeningPaper };
+module.exports = { firstPaper, keptPaper, awaitFinishedPaper, OpeningPaper, textLimit, paperLimit };

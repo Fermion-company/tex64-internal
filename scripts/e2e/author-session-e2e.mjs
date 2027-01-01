@@ -725,7 +725,7 @@ RUN_DIR=${RUN} ENGINE_DIR=${ENGINE} SANDBOX=${SANDBOX} node scripts/e2e/author-s
 ## 環境
 
 - engine commit: ${engineCommit}
-- checkpoint 上限: 既定（TDOM_MAX_CHECKPOINTS 未指定。このMacでは既定 12）
+- checkpoint 上限: ${process.env.TDOM_MAX_CHECKPOINTS ? `TDOM_MAX_CHECKPOINTS=${process.env.TDOM_MAX_CHECKPOINTS}` : '既定（TDOM_MAX_CHECKPOINTS 未指定。アプリがエンジン起動時の空きメモリから決める、8〜48）'}
 - lualatex baseline（起動前から動いていた数）: ${lualatexBaseline}
 - lualatex 上限（ガード）: baseline + ${process.env.LUALATEX_LEAK_ALLOWANCE || 80}
 - video: ${videoPath || '(記録なし: video-warning を参照)'}
