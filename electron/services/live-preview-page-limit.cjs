@@ -86,8 +86,12 @@ const wholeDocumentPageLimit = (availableBytes, { heldPages = null, same = false
 // what idle programs hold and it would have to compress or swap: on a 16 GB
 // Mac with 7.5 GB in swap that said 10 GB where 3.3 GB were free, and a
 // document and another program that took 5.5 GB grew the swap by 1.9 GB. So
-// there the pages are added up, as Activity Monitor does.
-const AVAILABLE_PAGES = ["Pages free", "Pages speculative", "Pages purgeable", "File-backed pages"];
+// there the pages are added up, as Activity Monitor does: the free ones, the
+// file cache and what programs have marked as purgeable. (The pages read ahead
+// of a file, "speculative", are among the file-backed: active + inactive +
+// speculative is anonymous + file-backed. Added again they said up to 0.2 GB
+// too much.)
+const AVAILABLE_PAGES = ["Pages free", "Pages purgeable", "File-backed pages"];
 const availableFromVmStat = (text) => {
   const size = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
   const counts = AVAILABLE_PAGES.map((name) => Number(new RegExp(`^"?${name}"?:\\s+(\\d+)`, "m").exec(text)?.[1]));

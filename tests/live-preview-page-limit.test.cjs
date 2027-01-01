@@ -119,7 +119,8 @@ test("on macOS the free memory is the pages nothing uses and the file cache", ()
     "File-backed pages:                       135000.",
     "Pages occupied by compressor:            185000.",
   ].join("\n");
-  assert.equal(availableFromVmStat(report), (65536 + 6000 + 3000 + 135000) * 16384);
+  // (the pages read ahead of a file are among the file-backed, and not added again)
+  assert.equal(availableFromVmStat(report), (65536 + 3000 + 135000) * 16384);
   assert.equal(availableFromVmStat(report.replace(/^File-backed.*$/m, "")), null);
   assert.equal(availableFromVmStat(""), null);
 });
