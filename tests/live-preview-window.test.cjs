@@ -341,7 +341,7 @@ const { LivePreviewPageLimit } = require("../electron/services/live-preview-page
 const windowedService = (dir, { pages = 250, plan }) => {
   const asked = [];
   const service = new TdomEngineService({
-    pageLimit: new LivePreviewPageLimit({ countPages: async () => pages }),
+    pageLimit: new LivePreviewPageLimit({ countPages: async () => pages, available: async () => 16 * 2 ** 30 }),
     loadBuildCache: async () => ({ hit: false }),
     liveWindow: { plan: async (request) => { asked.push(request); return plan(request); }, stop() {},
       chapterSheets: (rootPath, { before, afterFrom }) => [{ chapter: "tex/two.tex", before, afterFrom }] },
@@ -636,7 +636,7 @@ test("a long book without a paper is opened in the chapter in front, not whole, 
     const at = (name) => path.join(dir, "tex", `${name}.tex`);
     let pages = 250;
     const { service, opened, edits } = windowedService(dir, { plan: () => null });
-    service.pageLimit = new LivePreviewPageLimit({ countPages: async () => pages });
+    service.pageLimit = new LivePreviewPageLimit({ countPages: async () => pages, available: async () => 16 * 2 ** 30 });
     service.liveWindow = new LivePreviewWindow({ runProbe: () => new Promise(() => {}) });
     let sync = 0;
     const push = (extra = {}) => service.push({ workspaceRoot: dir, rootFile: "book.tex", activePath: "tex/two.tex", buffers: [], sync: ++sync, ...extra });

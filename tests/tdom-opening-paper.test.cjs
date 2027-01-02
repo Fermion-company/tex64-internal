@@ -59,7 +59,7 @@ test("a document past the page limit starts on its Build, not on the chapter Liv
   fs.writeFileSync(pdfPath, "built");
   f.keep("chapter");
   let pages = 201;
-  const service = new TdomEngineService({ pageLimit: new LivePreviewPageLimit({ limit: 200, countPages: async () => pages }) });
+  const service = new TdomEngineService({ pageLimit: new LivePreviewPageLimit({ limit: 200, countPages: async () => pages, available: async () => 16 * 2 ** 30 }) });
   service.workDir = f.work;
   const asked = { workspaceRoot: f.project, pdfPath: "main.pdf" };
   assert.deepEqual(await service.keptFirstPaper(asked), { ok: true });
@@ -249,7 +249,7 @@ async function opening(t, { capable = true, answer } = {}) {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const service = new TdomEngineService({
-    workDir: f.work, pageLimit: new LivePreviewPageLimit({ countPages: async () => 10 }),
+    workDir: f.work, pageLimit: new LivePreviewPageLimit({ countPages: async () => 10, available: async () => 16 * 2 ** 30 }),
     loadBuildCache: async () => ({ hit: false }), pageWatchIntervalMs: 0,
   });
   // (the engine is up, as after startProcess)

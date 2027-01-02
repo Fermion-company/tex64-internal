@@ -44,7 +44,7 @@ test("an edit queued behind an open says it was held for it, and a later edit do
     return null;
   });
   const service = new TdomEngineService({
-    pageLimit: new LivePreviewPageLimit({ countPages: async () => 10 }),
+    pageLimit: new LivePreviewPageLimit({ countPages: async () => 10, available: async () => 16 * 2 ** 30 }),
     loadBuildCache: async () => ({ hit: false }),
     pageWatchIntervalMs: 0,
   });

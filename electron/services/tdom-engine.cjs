@@ -42,7 +42,7 @@ const { extendTexlivePath, findCommandInDirs } = require("./texlive-paths.cjs");
 const { getPopplerRuntime } = require("./poppler-runtime.cjs");
 const { loadPersistedCanonicalBuild } = require("./build/canonical-build-candidate.cjs");
 const { loadPreviewCacheCandidate } = require("./build/preview-cache.cjs");
-const { LivePreviewPageLimit } = require("./live-preview-page-limit.cjs");
+const { LivePreviewPageLimit, weightsFile } = require("./live-preview-page-limit.cjs");
 const { firstPaper, keptPaper, awaitFinishedPaper, OpeningPaper } = require("./tdom-opening-paper.cjs");
 const { LivePreviewWindow } = require("./live-preview-window.cjs");
 
@@ -251,7 +251,9 @@ class TdomEngineService {
     this.activeBuildLease = null;
     this.pendingCanonicalBuilds = new Map();
     // Realtime preview stops past a realistic length (live-preview-page-limit.cjs).
-    this.pageLimit = options.pageLimit || new LivePreviewPageLimit();
+    this.pageLimit = options.pageLimit || new LivePreviewPageLimit({
+      weights: options.userDataPath ? weightsFile(path.join(options.userDataPath, "tex64-live-weights.json")) : null,
+    });
     // Past it, a book that reads its chapters from files keeps Live for the
     // chapter being edited (live-preview-window.cjs).
     this.liveWindow = options.liveWindow || new LivePreviewWindow({
@@ -502,7 +504,9 @@ class TdomEngineService {
         const current = generation === this.lifecycleGeneration && rootPath === this.lastPath &&
           this.pendingOpenRequest === null;
         const pages = Math.max(Number(status?.canonical?.pageCount) || 0, Number(status?.residentPages) || 0);
-        if (current && await this.pageLimit.observe(rootPath, pages) &&
+        // (what one copy of TeX's state takes, once the engine has measured it)
+        const state = Number(status?.memory?.heapKb) * 1024 || null;
+        if (current && await this.pageLimit.observe(rootPath, pages, undefined, state) &&
             generation === this.lifecycleGeneration && rootPath === this.lastPath && this.pendingOpenRequest === null) {
           this.stop();
           this.pageLimited = true;
@@ -1295,6 +1299,9 @@ class TdomEngineService {
     const fullOverlays = [...snapshot.overlays].map(([filePath, text]) => ({ filePath, text }));
     // the open ends the engine's stream whether it succeeds or not
     this.stream = null;
+    // From here the document takes its memory: what it was let in by stands
+    // while it opens, however long, and is not asked of the memory again.
+    if (snapshot.filePath) this.pageLimit.holding?.(snapshot.filePath);
     try {
       const paper = snapshot.paper;
       const preview = paper && paper === this.openingPaper && !paper.stopped;
